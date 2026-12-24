@@ -1,8 +1,12 @@
 """重复校正的边界与回退，无需模型文件。"""
+import ctypes
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+from core.server.worker import disfluency
 from core.server.worker.disfluency import RepetitionCorrector, _candidates
 
 
@@ -33,3 +37,45 @@ class DisfluencyTest(TestCase):
     def test_missing_model_does_not_change_output(self):
         with patch.object(Path, "is_file", return_value=False):
             self.assertEqual(self.corrector.correct("我我需要检查"), "我我需要检查")
+
+    def test_8840u_preloads_once_only_with_free_memory(self):
+        registry = MagicMock()
+        registry.QueryValueEx.return_value = ("AMD Ryzen 7 PRO 8840U w/ Radeon 780M Graphics", 1)
+        memory = SimpleNamespace(total=33585229824, available=7 * 2**30)
+        with patch.dict(sys.modules, winreg=registry, psutil=Mock(virtual_memory=lambda: memory)), \
+                patch.object(sys, "platform", "win32"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(disfluency, "_QwenJudge") as load, patch.object(disfluency, "console"):
+            self.corrector.prepare("auto")
+            load.assert_not_called()
+            memory.available = 8 * 2**30
+            self.corrector.prepare("auto")
+            self.assertTrue(self.corrector.loaded)
+            self.corrector.correct("我我想看看")
+            load.assert_called_once()
+
+    def test_failed_preload_keeps_dictation_available(self):
+        with patch.object(Path, "is_file", return_value=True), patch.object(disfluency, "console"), \
+                patch.object(disfluency, "_QwenJudge", side_effect=RuntimeError) as load, \
+                self.assertLogs("server", level="WARNING"):
+            self.corrector.prepare(True)
+            self.assertEqual(self.corrector.correct("我我需要检查"), "我我需要检查")
+            load.assert_called_once()
+
+    def test_prefix_cache_excludes_previous_sentence(self):
+        judge = disfluency._QwenJudge.__new__(disfluency._QwenJudge)
+        judge.prefix, judge.suffix = [1, 2], [3]
+        judge.model = Mock(eos_token=0)
+        judge.model.tokenize.side_effect = lambda text, **kwargs: list(map(int, text))
+        judge.context = Mock()
+        judge.context.keep_prefix.return_value = False
+        judge.prefix_cached = True
+        judge._decode = Mock(return_value=True)
+        llama = Mock()
+        llama.llama_vocab_n_tokens.return_value = 10
+        judge.context.get_logits_ith.return_value = (ctypes.c_float * 10)(*range(10))
+        with patch.dict(sys.modules, {"core.server.engines.llama": Mock(llama=llama)}):
+            judge.prefer_shorter("445", "45")
+            judge.context.keep_prefix.assert_called_once_with(2)
+            judge._decode.assert_called_with([4, 4, 5, 3, 4])
+            judge.prefer_shorter("667", "67")
+            judge._decode.assert_called_with([1, 2, 6, 6, 7, 3, 6])

@@ -1,8 +1,11 @@
 """仅在中文听写出现重复候选时，用本地 Qwen3 判断是否删除一次。"""
 import re
+import sys
+import time
 from pathlib import Path
 
 from . import logger
+from ..state import console
 
 _REPEAT = re.compile(r"(?P<unit>[\u3400-\u9fff]{1,4}?)(?:[，,]?[ \t]*)(?P=unit)")
 _PROTECTED = re.compile(r"`[^`]*`|“[^”]*”|「[^」]*」|\"[^\"]*\"")
@@ -10,6 +13,7 @@ _SENSITIVE = frozenset("零〇一二三四五六七八九十百千万亿两幺�
 _KEEP = frozenset("对 是 好 很 真 太 更 非常 特别 真的 谢谢 哈 呵 讨论 研究 考虑 尝试 商量".split())
 _CONTEXT_SIZE = 2048
 _MIN_LOGIT_GAP = 2.0
+_AUTO_FREE_GIB = 8
 
 _INSTRUCTION = (
     "你是中文听写纠错员。只消除口吃导致的无意重复，保留正常的叠词、口语、强调和原文标点。"
@@ -26,6 +30,26 @@ _EXAMPLES = (
     ("特别特别好！", "特别特别好！"),
     ("这个这个文件。", "这个文件。"),
 )
+
+
+def _auto_preload() -> bool:
+    """在识别模型就绪后查询 APU 与系统共用的可用内存。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        import psutil
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            cpu = winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        if not re.search(r"\b8840U\b", cpu, re.I):
+            return False
+        memory = psutil.virtual_memory()
+    except (ImportError, OSError):
+        logger.info("无法检测硬件，口语校正按需加载", exc_info=True)
+        return False
+    free = memory.available / 2**30
+    console.print(f"处理器      {cpu}\n系统内存    可用 {free:.1f} / {memory.total / 2**30:.1f} GiB", markup=False)
+    return free >= _AUTO_FREE_GIB
 
 
 def _candidates(text):
@@ -53,6 +77,15 @@ class _QwenJudge:
             history += f"<|im_start|>user\n{source}<|im_end|>\n<|im_start|>assistant\n{target}<|im_end|>\n"
         self.prefix = self.model.tokenize(history + "<|im_start|>user\n")
         self.suffix = self.model.tokenize("<|im_end|>\n<|im_start|>assistant\n")
+        self.prefix_cached = self._decode(self.prefix)
+        if not self.prefix_cached:
+            self.context.clear_kv_cache()
+
+    def _decode(self, tokens) -> bool:
+        from ..engines.llama import llama
+        # llama_batch_get_one 借用输入内存，直到 decode 返回前需保留数组。
+        buf = (llama.llama_token * len(tokens))(*tokens)
+        return self.context.decode(llama.llama_batch_get_one(buf, len(tokens))) == 0
 
     def prefer_shorter(self, text, shorter):
         from ..engines.llama import llama
@@ -66,18 +99,20 @@ class _QwenJudge:
                 break
         else:
             return False
-        tokens = self.prefix + original + self.suffix + original[:i]
-        if len(tokens) > _CONTEXT_SIZE:
+        tokens = original + self.suffix + original[:i]
+        if len(self.prefix) + len(tokens) > _CONTEXT_SIZE:
             return False
-        # llama_batch_get_one 借用输入内存，直到 decode 返回前需保留数组。
-        buf = (llama.llama_token * len(tokens))(*tokens)
-        self.context.clear_kv_cache()
-        if self.context.decode(llama.llama_batch_get_one(buf, len(tokens))) != 0:
+        if not self._decode(tokens if self.prefix_cached else self.prefix + tokens):
+            self.context.clear_kv_cache()
+            self.prefix_cached = False
             return False
-        logits = np.ctypeslib.as_array(
-            self.context.get_logits_ith(-1), shape=(llama.llama_vocab_n_tokens(self.model.vocab),)
-        )
-        return int(logits.argmax()) == drop and logits[drop] - logits[keep] >= _MIN_LOGIT_GAP
+        try:
+            logits = np.ctypeslib.as_array(
+                self.context.get_logits_ith(-1), shape=(llama.llama_vocab_n_tokens(self.model.vocab),)
+            )
+            return int(logits.argmax()) == drop and logits[drop] - logits[keep] >= _MIN_LOGIT_GAP
+        finally:
+            self.prefix_cached = self.context.keep_prefix(len(self.prefix))
 
 
 class RepetitionCorrector:
@@ -89,26 +124,56 @@ class RepetitionCorrector:
         self._judge = None
         self._unavailable = False
 
+    @property
+    def loaded(self) -> bool:
+        return self._judge is not None
+
+    def prepare(self, preload: bool | str) -> None:
+        if self.loaded or self._unavailable:
+            return
+        if not self.path.is_file():
+            self._unavailable = True
+            console.print("口语校正    缺少校正模型，继续听写")
+            return
+        if preload == "auto":
+            preload = _auto_preload()
+        if preload is not True:
+            console.print("口语校正    待命，检测到疑似重复时加载")
+            return
+
+        console.print("口语校正    正在加载并预热模型…")
+        start = time.monotonic()
+        try:
+            self._judge = _QwenJudge(self.path, self.use_gpu)
+        except Exception:
+            self._unavailable = True
+            logger.warning("口语校正模型加载失败，继续听写", exc_info=True)
+            return
+        status = f"口语校正    {self._judge.model.info} · {time.monotonic() - start:.2f} 秒"
+        console.print(status, markup=False)
+        logger.info(status)
+
     def correct(self, text: str) -> str:
         if self._unavailable:
             return text
         spans = list(_candidates(text))
         if not spans or len(spans) > 4:
             return text
+        if not self.loaded:
+            self.prepare(True)
+            if not self.loaded:
+                return text
         try:
-            if self._judge is None:
-                if not self.path.is_file():
-                    self._unavailable = True
-                    logger.info("未安装口语校正模型，保留原始听写结果")
-                    return text
-                self._judge = _QwenJudge(self.path, self.use_gpu)
+            start_time = time.monotonic()
             result = text
             for start, end in reversed(spans):
                 shorter = result[:start] + result[end:]
                 if self._judge.prefer_shorter(result, shorter):
                     result = shorter
+            logger.info("口语校正完成，%d 处候选，耗时 %.0f ms", len(spans), (time.monotonic() - start_time) * 1000)
             return result
         except Exception:
             self._unavailable = True
+            self._judge = None
             logger.warning("口语校正不可用，本次运行保留原始听写结果", exc_info=True)
             return text

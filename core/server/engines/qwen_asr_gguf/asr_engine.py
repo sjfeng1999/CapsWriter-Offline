@@ -8,6 +8,7 @@ from .hotwords import HotwordIndex, confirmed_text
 from . import logger
 from ..base import BaseASREngine, RecognitionStream, EngineCapabilities
 from ..language import get_language, ENGINE_QWEN_ASR
+from ...state import console
 
 
 class QwenASRStream(RecognitionStream):
@@ -28,6 +29,10 @@ class QwenASREngine(BaseASREngine):
         super().__init__(config)
         self.engine = QwenInternalEngine(config)
         self._hotwords = HotwordIndex(Path("hot.txt"))
+        provider = self.engine.encoder.sess_be.get_providers()[0]
+        status = f"音频编码器  {provider}\n语音识别    {self.engine.model.info}"
+        console.print(status, markup=False)
+        logger.info(status)
 
     @property
     def capabilities(self) -> List[EngineCapabilities]:

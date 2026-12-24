@@ -43,8 +43,12 @@ class TaskPipeline:
         self.formatter = TextFormatter(punc_model)
         self.state = state or WorkerState()
         self.corrector = None
-        if Config.model_type.lower() == "qwen_asr" and getattr(Config, "correct_repetitions", False):
-            self.corrector = RepetitionCorrector(ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu)
+        if Config.model_type.lower() == "qwen_asr":
+            if getattr(Config, "correct_repetitions", False):
+                self.corrector = RepetitionCorrector(ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu)
+                self.corrector.prepare(getattr(Config, "preload_correction_model", "auto"))
+            else:
+                console.print("口语校正    已关闭")
 
     def _process_simple_merge(self, result: Result, stream_result_text: str) -> None:
         """ 处理简单文本拼接（主要输出，用于语音输入） """

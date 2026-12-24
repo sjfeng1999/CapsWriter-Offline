@@ -80,8 +80,9 @@ class RecognizerWorker:
         # 4. 通知主进程模型已加载成功
         self.handler.queue_out.put(True)
         
-        # 5. Windows 下物理内存清理 (优化项)
-        if system() == 'Windows':
+        # 预加载后清空工作集会让首次校正重新调页。
+        corrector = self.handler.pipeline.corrector
+        if system() == 'Windows' and not (corrector and corrector.loaded):
             from core.tools.empty_working_set import empty_current_working_set
             empty_current_working_set()
         

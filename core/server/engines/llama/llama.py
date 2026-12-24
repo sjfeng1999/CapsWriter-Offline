@@ -16,6 +16,7 @@ from typing import List, Union, Set, Optional
 from pathlib import Path
 from os.path import relpath
 from . import logger
+from ..model_info import ModelInfo, loading_model
 
 # =========================================================================
 # Configuration
@@ -175,6 +176,9 @@ def logger_callback(level, message, user_data):
     try:
         msg_str = message.decode('utf-8', errors='replace').strip()
         if not msg_str or msg_str in ['.', '\n']: return
+        info = loading_model.get()
+        if info is not None:
+            info.observe(msg_str)
         logger.info(f"{msg_str}")
     except Exception as e:
         print(f"日志回调出错: {e}")
@@ -348,6 +352,9 @@ def bind_llama_lib():
     llama_memory_clear.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     llama_memory_clear.restype = None
 
+    llama.llama_memory_seq_rm.argtypes = [ctypes.c_void_p, llama_seq_id, llama_pos, llama_pos]
+    llama.llama_memory_seq_rm.restype = ctypes.c_bool
+
     # Sampler
     llama_sampler_chain_default_params = llama.llama_sampler_chain_default_params
     llama_sampler_chain_default_params.argtypes = []
@@ -465,10 +472,12 @@ class LlamaModel:
         if not use_gpu:
             model_params.devices = (ctypes.c_void_p * 1)(None)
 
-        model = llama_model_load_from_file(
-            model_path.as_posix().encode('utf-8'),
-            model_params
-        )
+        self.info = ModelInfo(bool(use_gpu))
+        token = loading_model.set(self.info)
+        try:
+            model = llama_model_load_from_file(model_path.as_posix().encode('utf-8'), model_params)
+        finally:
+            loading_model.reset(token)
 
         if not model:
             raise RuntimeError(f"llama.cpp 加载模型失败: {model_path}")
@@ -566,6 +575,13 @@ class LlamaContext:
     def clear_kv_cache(self):
         mem = llama_get_memory(self.ptr)
         llama_memory_clear(mem, True)
+
+    def keep_prefix(self, length: int) -> bool:
+        """单序列校正上下文只保留固定前缀。无法部分删除时清空重算。"""
+        if llama.llama_memory_seq_rm(llama_get_memory(self.ptr), 0, length, -1):
+            return True
+        self.clear_kv_cache()
+        return False
 
     def __del__(self):
         if hasattr(self, 'ptr') and self.ptr:

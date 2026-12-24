@@ -5,11 +5,25 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from core.hotword.hot_phoneme import MatchResult
+from core.server.engines.model_info import ModelInfo
 
 import numpy as np
 
 with patch.dict(sys.modules, {"core.server.engines.llama": MagicMock()}):
     from core.server.engines.qwen_asr_gguf.asr_engine import QwenASREngine, QwenInternalEngine
+
+
+class ModelInfoTest(unittest.TestCase):
+    def test_actual_layer_devices_override_offload_summary(self):
+        info = ModelInfo(use_gpu=True)
+        info.observe("load: using device Vulkan0 (AMD Radeon(TM) Graphics) (0000:03:00.0) - 8249 MiB free")
+        info.observe("print_info: file type   = Q8_0")
+        info.observe("load_tensors: layer   0 assigned to device Vulkan0, is_swa = 0")
+        info.observe("load_tensors: layer   1 assigned to device CPU, is_swa = 0")
+        info.observe("load_tensors: offloaded 2/2 layers to GPU")
+        self.assertIn("Vulkan0 (AMD Radeon(TM) Graphics)", str(info))
+        self.assertIn("Q8_0", str(info))
+        self.assertIn("GPU 层数 1/2", str(info))
 
 
 class QwenTest(unittest.TestCase):
