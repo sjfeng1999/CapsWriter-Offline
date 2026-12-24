@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>CapsWriter</string>
+
+    <key>CFBundleDisplayName</key>
+    <string>CapsWriter</string>
+
+    <key>CFBundleIdentifier</key>
+    <string>com.sjfeng.capswriter.client</string>
+
+    <key>CFBundleExecutable</key>
+    <string>CapsWriter</string>
+
+    <key>CFBundleIconFile</key>
+    <string>app-icon</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>CFBundleVersion</key>
+    <string>2.6</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>2.6</string>
+
+    <key>LSUIElement</key>
+    <true/>
+
+    <key>LSBackgroundOnly</key>
+    <false/>
+
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CapsWriter 需要麦克风权限进行本地离线语音听写。</string>
+</dict>
+</plist>

@@ -1,14 +1,14 @@
 # CapsWriter-Offline
 
-**[下载 Windows 程序](https://github.com/sjfeng1999/CapsWriter-Offline/releases/latest) · [下载模型](https://github.com/sjfeng1999/CapsWriter-Offline/releases/tag/models-q8-v1) · [安装、加速下载与配置](docs/Windows.md)**
+**[下载 Windows 程序](https://github.com/sjfeng1999/CapsWriter-Offline/releases/latest) · [下载模型](https://github.com/sjfeng1999/CapsWriter-Offline/releases/tag/models-q8-v1) · [Windows 安装与配置](docs/Windows.md) · [macOS (Apple Silicon) 安装与配置](docs/macOS.md)**
 
-中文听写版默认使用 Qwen3-ASR，支持基于录音复核热词和本地 Qwen3-4B [整句语义校正和卡壳处理](docs/Windows.md#整句语义校正)。克隆本仓库后运行 `setup-windows.cmd` 即可安装 Windows x64 运行环境和模型。已有增强版可复用模型目录。
+中文听写版默认使用 Qwen3-ASR，支持基于录音复核热词和本地 Qwen3-4B [整句语义校正和卡壳处理](docs/Windows.md#整句语义校正)，同时支持 **Windows 10/11 x64** 与 **Apple Silicon macOS**（共用同一套模型权重与听写逻辑）。Windows 运行 `setup-windows.cmd`，Apple Silicon Mac 运行 `bash setup-macos.sh` 即可完成环境与模型安装。已有增强版可复用模型目录。
 
 ![demo](assets/demo.png)
 
-> **按住 CapsLock、F13 或鼠标侧键 X2 说话，松开就上屏。就这么简单。**
+> **Windows 按住 CapsLock / F13 / 鼠标侧键 X2，macOS 按住 Fn (🌐) / F13 / 鼠标侧键 X2 说话，松开就上屏。就这么简单。**
 
-**CapsWriter-Offline** 是一个专为 Windows 打造的**完全离线**语音输入工具。
+**CapsWriter-Offline** 是一个支持 Windows 与 Apple Silicon macOS 的**完全离线**语音输入工具。
 
 ## ✨ 核心特性
 
@@ -57,10 +57,9 @@
 
 ## 💻 平台支持
 
-目前**仅能保证在 Windows 10/11 (64位) 下完美运行**。
-
+- **Windows 10/11 (64 位)**：完整支持，提供预构建便携包与一键安装脚本，见 [docs/Windows.md](docs/Windows.md)。
+- **macOS (Apple Silicon / M 系列)**：完整支持，采用 `llama.cpp` 原生 Metal 加速、Quartz `CGEventTap`（默认长按 `Fn` 触发）与原生菜单栏 `.app`，见 [docs/macOS.md](docs/macOS.md)。
 - **Linux**：暂无环境进行测试和打包，无法保证兼容性。
-- **MacOS**：由于底层的 `keyboard` 库已放弃支持 MacOS，且系统限制极多，暂时无法支持。
 
 [LazyTyper](https://lazytyper.com/) 和 [闪电说](https://shandianshuo.cn/) 也是很优秀的作品，都有离线引擎，都支持 Windows Linux 与 MacOS，并都有漂亮的图形化页面，推荐使用。
 
