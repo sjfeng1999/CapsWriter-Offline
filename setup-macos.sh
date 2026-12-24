@@ -6,6 +6,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LLAMA_VERSION="b10621"
+LLAMA_SHA256="429c8270608600188035e5e92f7d78dffb7900904fe7dd7e6a84f48068cd13cf"
 LLAMA_ASSET="llama-${LLAMA_VERSION}-bin-macos-arm64.tar.gz"
 LLAMA_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_VERSION}/${LLAMA_ASSET}"
 BIN_DIR="$ROOT_DIR/core/server/engines/llama/bin"
@@ -59,7 +60,7 @@ if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
     exit 1
 fi
 
-for cmd in uv clang curl tar codesign; do
+for cmd in uv clang curl tar codesign shasum; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         echo "错误：未找到必需工具 $cmd。请先安装（例如 brew install uv 或 xcode-select --install）。" >&2
         exit 1
@@ -73,32 +74,33 @@ PY="$ROOT_DIR/.venv/bin/python"
 
 echo "==> [2/6] 安装并校验 llama.cpp ${LLAMA_VERSION} (macOS arm64 Metal) 运行库"
 mkdir -p "$BIN_DIR"
-if [[ ! -f "$BIN_DIR/libllama.dylib" || ! -f "$BIN_DIR/libggml-metal.dylib" ]]; then
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
-    ARCHIVE="$TMP_DIR/$LLAMA_ASSET"
+ARCHIVE="$ROOT_DIR/.venv/$LLAMA_ASSET"
+if [[ ! -f "$ARCHIVE" ]] || ! echo "$LLAMA_SHA256  $ARCHIVE" | shasum -a 256 -c - >/dev/null; then
     echo "    下载 $LLAMA_URL"
     curl -fL --retry 3 -o "$ARCHIVE" "$LLAMA_URL"
-    mkdir -p "$TMP_DIR/extract"
-    tar -xzf "$ARCHIVE" -C "$TMP_DIR/extract"
-
-    FOUND=0
-    while IFS= read -r -d '' f; do
-        cp -a "$f" "$BIN_DIR/"
-        FOUND=$((FOUND + 1))
-    done < <(find "$TMP_DIR/extract" \( -name "*.dylib" -o -name "*.metal" \) -print0)
-
-    if [[ "$FOUND" -eq 0 ]]; then
-        echo "错误：未在 ${LLAMA_ASSET} 中找到 .dylib 文件。" >&2
-        exit 1
-    fi
-    echo "    已安装 $FOUND 个动态库/着色器条目到 $BIN_DIR"
-else
-    echo "    已存在 $BIN_DIR/libllama.dylib 与 libggml-metal.dylib，跳过下载"
+    echo "$LLAMA_SHA256  $ARCHIVE" | shasum -a 256 -c -
 fi
 
-xattr -dr com.apple.quarantine "$BIN_DIR" 2>/dev/null || true
-find "$BIN_DIR" -type f -name "*.dylib" -exec codesign --force --sign - {} \; >/dev/null 2>&1
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+mkdir -p "$TMP_DIR/extract"
+tar -xzf "$ARCHIVE" -C "$TMP_DIR/extract"
+
+FOUND=0
+while IFS= read -r -d '' f; do
+    if [[ -f "$f" && ! -L "$f" && "$f" == *.dylib ]]; then
+        xattr -d com.apple.quarantine "$f" 2>/dev/null || true
+        codesign --force --sign - "$f"
+    fi
+    cp -af "$f" "$BIN_DIR/"
+    FOUND=$((FOUND + 1))
+done < <(find "$TMP_DIR/extract" \( -name "*.dylib" -o -name "*.metal" \) -print0)
+
+if [[ "$FOUND" -eq 0 ]]; then
+    echo "错误：未在 ${LLAMA_ASSET} 中找到 .dylib 文件。" >&2
+    exit 1
+fi
+echo "    已安装 $FOUND 个动态库/着色器条目到 $BIN_DIR"
 
 "$PY" - <<'PYEOF'
 import ctypes

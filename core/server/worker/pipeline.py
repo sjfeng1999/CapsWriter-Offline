@@ -115,7 +115,7 @@ class TaskPipeline:
 
             # 4. 路径 A: 简单文本拼接 (主要用于实时回显)
             asr_raw_text = stream.result.text
-            logger.info(f'模型输出：{asr_raw_text}')
+            logger.info("模型输出长度 %d", len(asr_raw_text))
             console.print(f'\033[0G  模型输出：[cyan]{asr_raw_text}', soft_wrap=True)
             self._process_simple_merge(result, asr_raw_text)
 
@@ -168,7 +168,7 @@ class TaskPipeline:
             console.print(f'  片段拼接：[purple]{raw_text}', soft_wrap=True)
             console.print(f'  格式化后：[green]{result.text}\n', soft_wrap=True)
 
-            logger.debug(f'格式调整：{raw_text} --> {result.text}')
+            logger.debug("格式调整前后长度 %d / %d", len(raw_text), len(result.text))
 
             # 将格式化引入的标点同步回 token 序列
             if result.tokens and result.text_accu:

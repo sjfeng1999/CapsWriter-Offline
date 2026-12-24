@@ -45,7 +45,7 @@ openssl pkcs12 -export \
 
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 security import "$TMP_DIR/cert.p12" -k "$KEYCHAIN" -P capswriter -T /usr/bin/codesign
-security add-trusted-cert -d -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP_DIR/cert.pem"
+security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP_DIR/cert.pem"
 
 echo "✓ 证书 \"$CERT_NAME\" 已安装到登录钥匙串并设为代码签名受信任。"
 echo "  接下来运行 bash macos/build_launcher.sh --force 即可使用稳定证书重签 CapsWriter.app。"

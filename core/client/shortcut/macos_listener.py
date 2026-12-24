@@ -250,7 +250,7 @@ class MacOSEventTapListener:
         if self._thread and self._thread.is_alive():
             self._stop_tap_only()
 
-        if getattr(self._dispatcher, "_shutdown", False):
+        if self._dispatcher is None:
             self._dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="MacOSShortcut")
 
         self._stopping = False
@@ -318,7 +318,8 @@ class MacOSEventTapListener:
         try:
             import Quartz
 
-            if not Quartz.CGEventTapIsEnabled(self._tap):
+            if not self._thread or not self._thread.is_alive() or not Quartz.CGEventTapIsEnabled(self._tap):
+                self._cancel_inputs()
                 self.tap_ready = False
                 self.tap_state = "need_ax" if not is_accessibility_trusted(prompt=False) else "revoked"
                 self.error = "全局快捷键监听已被系统禁用（可能权限被撤销），请检查系统设置并重启 CapsWriter。"
@@ -354,9 +355,14 @@ class MacOSEventTapListener:
 
     def stop(self) -> None:
         self._stop_tap_only()
-        self._dispatcher.shutdown(wait=False)
+        if self._dispatcher is not None:
+            self._cancel_inputs()
+            self._dispatcher.shutdown(wait=False)
+            self._dispatcher = None
 
     def _dispatch(self, actions: List[Tuple[str, str]]) -> None:
+        if self._dispatcher is None:
+            return
         for action, key_name in actions:
             self._dispatcher.submit(self._safe_invoke, action, key_name)
 
@@ -366,10 +372,16 @@ class MacOSEventTapListener:
         except Exception as exc:
             logger.error(f"处理 macOS 快捷键动作失败 ({action}, {key_name}): {exc}", exc_info=True)
 
+    def _cancel_inputs(self) -> None:
+        # 监听中断期间可能错过松键，即使立即恢复也要结束本次录音。
+        self._state_machine = MacOSKeyStateMachine(self._state_machine.watched_keys)
+        self._dispatch([("cancel_all", "")])
+
     def _handle_tap_disabled(self, Quartz, event_type) -> None:
         if self._stopping or self._tap is None:
             return
 
+        self._cancel_inputs()
         if event_type == Quartz.kCGEventTapDisabledByTimeout:
             now = time.monotonic()
             self._timeout_times = [t for t in self._timeout_times if now - t <= _TIMEOUT_WINDOW_S]
@@ -453,6 +465,8 @@ class MacOSEventTapListener:
             if user_data == MACOS_SYNTHETIC_EVENT_TAG:
                 return event
 
+            if self._stopping or self.tap_state not in ("starting", "ready"):
+                return event
             self._last_real_event_ts = time.monotonic()
 
             if event_type == Quartz.kCGEventFlagsChanged:
@@ -522,4 +536,10 @@ class MacOSEventTapListener:
         self._tap_created_event.set()
         self._ready_event.set()
 
-        Quartz.CFRunLoopRun()
+        try:
+            Quartz.CFRunLoopRun()
+        finally:
+            if not self._stopping and self.tap_ready:
+                self.tap_ready = False
+                self.tap_state = "revoked"
+                self._cancel_inputs()

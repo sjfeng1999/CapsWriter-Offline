@@ -89,7 +89,7 @@ class SemanticTest(TestCase):
         # 正常短口吃重复删除与纯数字改写均放行
         self.assertEqual(apply_guards("我我想看看。", "我想看看。"), "我想看看。")
         self.assertEqual(apply_guards("百分之三十五", "35%"), "35%")
-        self.assertEqual(apply_guards("帮我写拍森", "帮我写Python"), "帮我写Python")
+        self.assertEqual(apply_guards("帮我写拍森", "帮我写Python"), "帮我写拍森")
 
     def test_guards_confirm_english_terms_but_not_numeral_formats(self):
         confirm = Mock(side_effect=lambda text, s, e, word: word == "Python")
@@ -154,3 +154,35 @@ class SemanticTest(TestCase):
             task_fallback = Task("mic", np.ones(1600, dtype=np.float32).tobytes(), 0, 0, "c", "ws", True, 0, 0)
             out_fallback = pipeline.process(task_fallback)
             self.assertIn("2次矫正", out_fallback.text)
+
+    def test_semantic_changes_require_evidence_and_cannot_reverse_intent(self):
+        deny = Mock(return_value=False)
+        source = "我不需要code加速，请启用AMDGPU。"
+        proposal = "我需要CUDA加速，请弃用AMD GPU。"
+        self.assertEqual(apply_guards(source, proposal, deny), source)
+        deny.assert_called_once_with(source, 4, 8, "CUDA")
+        self.assertEqual(apply_guards("应该发布。", "不应该发布。"), "应该发布。")
+        self.assertEqual(apply_guards("我要修改配制文件。", "我要修改配置文件。"), "我要修改配置文件。")
+
+    def test_number_equivalence_keeps_sign_precision_and_identifiers(self):
+        source = "一亿零三万零五元，负零点零一，编号零零三，百分之三十五，两点一刻。"
+        bad = "100030500元，0.01，编号3，35%，2点15分。"
+        self.assertEqual(apply_guards(source, bad), "一亿零三万零五元，负零点零一，编号零零三，35%，2点15分。")
+        good = "100030005元，-0.01，编号003，35%，2点15分。"
+        self.assertEqual(apply_guards(source, good), good)
+
+    def test_switches_and_intentional_repetitions(self):
+        text = "我我先想想，这个配制文件非常非常重要，测了三次。"
+        proposal = "我先想，这个配置文件非常重要，测了3次。"
+        self.assertEqual(apply_guards(text, proposal, repetitions=False),
+                         "我我先想想，这个配置文件非常非常重要，测了3次。")
+        self.assertEqual(apply_guards(text, proposal, semantics=False, format_numbers=False),
+                         "我先想想，这个配制文件非常非常重要，测了三次。")
+
+    def test_context_overflow_does_not_claim_number_formatting(self):
+        editor, _ = _make_stub_editor()
+        editor.model.tokenize.return_value = [1] * 1100
+        corrector = DictationCorrector(Path("unused"), False)
+        corrector._editor = editor
+        self.assertEqual(corrector.correct("耗时十分钟"), "耗时十分钟")
+        self.assertFalse(corrector.last_handled_numbers)

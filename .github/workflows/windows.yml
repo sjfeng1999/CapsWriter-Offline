@@ -14,12 +14,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Package external scripts with the verified upstream runtime
         run: python3 tools/prepare_windows.py CapsWriter-ZH-Win64.zip
-      - name: Package server scripts for existing installations
-        run: git archive -o CapsWriter-Server.zip HEAD 'core/server/*.py'
+      - name: Package scripts without user configuration or model weights
+        run: |
+          git archive -o CapsWriter-Server.zip HEAD 'core/server/*.py' core/protocol.py
+          git archive -o CapsWriter-Update.zip HEAD 'core/*.py'
       - name: Publish Windows binaries without model weights
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "CapsWriter 中文听写 $GITHUB_REF_NAME" --notes-file docs/windows-release.md \
-            CapsWriter-ZH-Win64.zip CapsWriter-ZH-Win64.sha256 CapsWriter-Server.zip
+            CapsWriter-ZH-Win64.zip CapsWriter-ZH-Win64.sha256 CapsWriter-Server.zip CapsWriter-Update.zip

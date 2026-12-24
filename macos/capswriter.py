@@ -10,7 +10,6 @@ import argparse
 import os
 import platform
 import plistlib
-import signal
 import socket
 import subprocess
 import sys
@@ -21,9 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-STATE_DIR = Path.home() / '.capswriter' / 'state'
-SERVER_PID = STATE_DIR / 'server.pid'
-CLIENT_PID = STATE_DIR / 'client.pid'
+from macos.processes import CLIENT_PID, SERVER_PID, running_instance, stop_instance
+
 LAUNCH_AGENTS = Path.home() / 'Library' / 'LaunchAgents'
 SERVER_LABEL = 'com.sjfeng.capswriter.server'
 CLIENT_LABEL = 'com.sjfeng.capswriter.client'
@@ -54,47 +52,8 @@ def _port_open(host: str, port: int, timeout: float = 0.3) -> bool:
 
 
 def _read_pid(path: Path) -> int | None:
-    try:
-        pid = int(path.read_text(encoding='utf-8').strip())
-        os.kill(pid, 0)
-        return pid
-    except Exception:
-        return None
-
-
-def _kill_pid(pid: int, name: str, timeout: float = 5.0) -> None:
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    try:
-        os.kill(pid, signal.SIGKILL)
-        print(f"已强制结束 {name} (PID {pid})")
-    except ProcessLookupError:
-        pass
-
-
-def _find_orphan_pids(pattern: str) -> list[int]:
-    res = subprocess.run(['pgrep', '-f', pattern], capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        return []
-    me = os.getpid()
-    pids = []
-    for line in res.stdout.splitlines():
-        try:
-            pid = int(line.strip())
-            if pid != me:
-                pids.append(pid)
-        except ValueError:
-            pass
-    return pids
+    process = running_instance(path)
+    return process.pid if process is not None else None
 
 
 def _launchd_domain() -> str:
@@ -110,7 +69,6 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
 
 
 def cmd_start(args) -> int:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
     log_dir = ROOT / 'logs'
     log_dir.mkdir(parents=True, exist_ok=True)
     host, port = _server_addr_port()
@@ -122,11 +80,11 @@ def cmd_start(args) -> int:
         domain = _launchd_domain()
         if start_server and SERVER_PLIST.exists():
             _launchctl('bootstrap', domain, str(SERVER_PLIST))
-            _launchctl('kickstart', '-k', f'{domain}/{SERVER_LABEL}')
+            _launchctl('kickstart', f'{domain}/{SERVER_LABEL}')
             print(f"已通过 launchd 启动服务端 ({SERVER_LABEL})")
         if start_client and CLIENT_PLIST.exists():
             _launchctl('bootstrap', domain, str(CLIENT_PLIST))
-            _launchctl('kickstart', '-k', f'{domain}/{CLIENT_LABEL}')
+            _launchctl('kickstart', f'{domain}/{CLIENT_LABEL}')
             print(f"已通过 launchd 启动客户端 ({CLIENT_LABEL})")
         return 0
 
@@ -141,11 +99,10 @@ def cmd_start(args) -> int:
                 cwd=str(ROOT),
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
-                stdout=out_log,
-                stderr=subprocess.STDOUT,
+                stdout=subprocess.DEVNULL,
+                stderr=out_log,
             )
             out_log.close()
-            SERVER_PID.write_text(str(proc.pid), encoding='utf-8')
             print(f"正在启动服务端 (PID {proc.pid})，加载模型可能需要数秒…")
             if args.wait:
                 deadline = time.monotonic() + 60.0
@@ -191,8 +148,8 @@ def cmd_start(args) -> int:
                     cwd=str(ROOT),
                     start_new_session=True,
                     stdin=subprocess.DEVNULL,
-                    stdout=out_log,
-                    stderr=subprocess.STDOUT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=out_log,
                 )
                 out_log.close()
                 print(f"✓ 客户端已启动 (PID {proc.pid}，菜单栏将显示 CapsWriter 图标)")
@@ -212,24 +169,9 @@ def cmd_stop(args) -> int:
             _launchctl('bootout', f'{domain}/{SERVER_LABEL}')
 
     if stop_client:
-        pid = _read_pid(CLIENT_PID)
-        if pid:
-            _kill_pid(pid, '客户端')
-            CLIENT_PID.unlink(missing_ok=True)
-        for orphan in _find_orphan_pids(str(ROOT / 'CapsWriter.app/Contents/MacOS/CapsWriter')):
-            _kill_pid(orphan, '客户端残留')
-        for orphan in _find_orphan_pids(str(ROOT / 'start_client_macos.py')):
-            _kill_pid(orphan, '客户端残留')
-        print("客户端已停止")
-
+        stop_instance(CLIENT_PID)
     if stop_server:
-        pid = _read_pid(SERVER_PID)
-        if pid:
-            _kill_pid(pid, '服务端')
-            SERVER_PID.unlink(missing_ok=True)
-        for orphan in _find_orphan_pids(str(ROOT / 'start_server.py')):
-            _kill_pid(orphan, '服务端残留')
-        print("服务端已停止")
+        stop_instance(SERVER_PID)
 
     return 0
 
@@ -263,7 +205,7 @@ def cmd_install(_args) -> int:
         'WorkingDirectory': str(ROOT),
         'RunAtLoad': True,
         'KeepAlive': {'SuccessfulExit': False},
-        'StandardOutPath': str(log_dir / 'server_console.log'),
+        'StandardOutPath': '/dev/null',
         'StandardErrorPath': str(log_dir / 'server_console.log'),
         'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
     }
@@ -275,10 +217,12 @@ def cmd_install(_args) -> int:
         'WorkingDirectory': str(ROOT),
         'RunAtLoad': True,
         'KeepAlive': {'SuccessfulExit': False},
-        'StandardOutPath': str(log_dir / 'client_console.log'),
+        'StandardOutPath': '/dev/null',
         'StandardErrorPath': str(log_dir / 'client_console.log'),
         'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
     }
+
+    client_cfg['EnvironmentVariables']['CAPSWRITER_LAUNCHD_SERVER'] = '1'
 
     with SERVER_PLIST.open('wb') as f:
         plistlib.dump(server_cfg, f)

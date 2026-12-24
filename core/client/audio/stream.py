@@ -136,14 +136,15 @@ class AudioStreamManager:
         if self._stop_requested.is_set():
             raise sd.CallbackAbort
 
+        queue = self.state.queue_in
         if not self.state.recording:
             return
 
         import asyncio
 
-        if self.app.loop and self.state.queue_in:
+        if self.app.loop and queue:
             asyncio.run_coroutine_threadsafe(
-                self.state.queue_in.put({
+                queue.put({
                     'type': 'data',
                     'time': time.time(),
                     'data': indata.copy(),

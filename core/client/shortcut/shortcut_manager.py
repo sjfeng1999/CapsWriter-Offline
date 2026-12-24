@@ -252,19 +252,25 @@ class ShortcutManager:
     # ========== macOS 事件分发 ==========
 
     def _on_macos_action(self, action: str, key_name: str) -> None:
+        if action == "cancel_all":
+            for active in self.tasks.values():
+                active.pressed = False
+                active.released = True
+                if active.is_recording:
+                    active.cancel()
+                active.event.set()
+            return
         task = self.tasks.get(key_name)
         if task is None:
             return
-        if action == 'keydown':
-            self._event_handler.handle_keydown(key_name, task)
+        if action in ("keydown", "mouse_down"):
+            self._event_handler.handle_keydown(key_name, task, start_immediately=True)
         elif action == 'keyup':
             self._event_handler.handle_keyup(key_name, task)
         elif action == 'cancel':
             if task.is_recording:
                 logger.debug(f"[{key_name}] 检测到组合键，取消本次录音")
                 task.cancel()
-        elif action == 'mouse_down':
-            self._event_handler.handle_keydown(key_name, task)
         elif action == 'mouse_up':
             self._handle_mouse_keyup(key_name, task)
 

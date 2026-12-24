@@ -31,9 +31,7 @@ class AudioCache:
     用于缓存接收到的音频数据，直到达到分段阈值后提交处理。
     """
     def __init__(self):
-        self.chunks: bytes = b''    # 音频数据缓冲
-        self.offset: float = 0.0    # 当前偏移时间（秒）
-        self.byte_count: int = 0    # 累计接收字节数
+        self.reset()
 
     @property
     def duration(self) -> float:
@@ -47,6 +45,7 @@ class AudioCache:
 
     def reset(self) -> None:
         """重置缓冲区"""
+        self.task_id = None
         self.chunks = b''
         self.offset = 0.0
         self.byte_count = 0
@@ -61,8 +60,22 @@ async def message_handler(websocket, msg: AudioMessage, cache: AudioCache, app) 
     queue_in = app.state.queue_in
 
     global status_mic
-    is_start = not bool(cache.chunks)
     socket_id = str(websocket.id)
+    cancelled = getattr(msg, "cancelled", False)
+    if cancelled and cache.task_id != msg.task_id:
+        return
+    if cache.task_id is not None and (cancelled or cache.task_id != msg.task_id):
+        if cache.offset:
+            queue_in.put(Task(
+                type="cmd", command="cancel", task_id=cache.task_id, socket_id=socket_id,
+                data=b"", offset=0, overlap=0, is_final=False, time_start=0, time_submit=0,
+            ))
+        cache.reset()
+        status_mic.stop()
+    if cancelled:
+        return
+    is_start = cache.task_id is None
+    cache.task_id = msg.task_id
 
     # 麦克风首次消息 → GPU 加速
     if is_start and msg.source == 'mic' and Config.gpu_boost_enabled:

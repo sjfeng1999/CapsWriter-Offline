@@ -28,6 +28,12 @@ class TaskBuffer:
         """将任务放入对应 task_id 的缓冲尾部（同 session 内 FIFO）。
         首次遇到新 task_id 时预创建 session。"""
         tid = task.task_id
+        if task.type == "cmd" and task.command == "cancel":
+            session = self.state.sessions.get(tid)
+            if session and session.result.socket_id == task.socket_id:
+                self._buffers.pop(tid, None)
+                self.state.sessions.pop(tid)
+            return
         if tid not in self._buffers:
             self._buffers[tid] = deque()
             self.state.get_session(tid, task.socket_id, task.type)

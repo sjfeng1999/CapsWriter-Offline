@@ -139,7 +139,12 @@ class DictationCorrector:
         start_time = time.monotonic()
         try:
             raw = self._editor.edit(text)
-            result = apply_guards(text, raw, confirm)
+            if not raw or not raw.strip() or "\n" in raw or "\r" in raw:
+                return text
+            result = apply_guards(
+                text, raw, confirm, semantics=self.semantics,
+                repetitions=self.repetitions, format_numbers=self.format_numbers,
+            )
             self.last_handled_numbers = self.format_numbers
             logger.info(
                 "听写校正完成，采纳修改 %s，耗时 %.0f ms",

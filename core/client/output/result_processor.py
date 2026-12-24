@@ -200,10 +200,10 @@ class ResultProcessor:
         delay = message.time_complete - message.time_submit
 
         if message.is_final:
-            logger.info(f"收到最终识别结果: {text}, 时延: {delay:.2f}s")
+            logger.info(f"收到最终识别结果，长度 {len(text)}, 时延: {delay:.2f}s")
         else:
             logger.debug(
-                f"接收到识别结果，文本: {text[:50]}{'...' if len(text) > 50 else ''}, "
+                f"接收到识别结果，长度 {len(text)}, "
                 f"时延: {delay:.2f}s"
             )
 
@@ -250,7 +250,7 @@ class ResultProcessor:
         # 如果发生了热词替换，显示替换后的结果
         if original_text != text:
             console.print(f'    热词替换：[cyan]{text}')
-            logger.debug(f"热词替换后: {text[:50]}{'...' if len(text) > 50 else ''}")
+            logger.debug("热词替换后长度 %d", len(text))
 
         # 1. 显示完全匹配/已替换的热词
         if matched_hotwords and Config.hot:

@@ -53,13 +53,14 @@ class AudioFileManager:
         else:
             logger.debug("未检测到 FFmpeg，将使用 WAV 格式保存录音")
     
-    def create(self, channels: int, time_start: float) -> Tuple[Path, AudioWriter]:
+    def create(self, channels: int, time_start: float, sample_rate: int = SAMPLE_RATE) -> Tuple[Path, AudioWriter]:
         """
         创建音频文件
         
         Args:
             channels: 音频声道数
             time_start: 录音开始时间戳
+            sample_rate: 设备实际采样率
             
         Returns:
             (文件路径, 文件写入句柄) 元组
@@ -85,7 +86,7 @@ class AudioFileManager:
             ffmpeg_command = [
                 'ffmpeg', '-y',
                 '-f', 'f32le',
-                '-ar', str(self.SAMPLE_RATE),
+                '-ar', str(sample_rate),
                 '-ac', str(channels),
                 '-i', '-',
                 '-b:a', '192k',
@@ -99,7 +100,7 @@ class AudioFileManager:
             file_handle = wave.open(str(file_path), 'w')
             file_handle.setnchannels(channels)
             file_handle.setsampwidth(2)  # 16-bit
-            file_handle.setframerate(self.SAMPLE_RATE)
+            file_handle.setframerate(sample_rate)
             logger.debug(f"创建 WAV 文件: {file_path}")
         
         self.file_path = file_path

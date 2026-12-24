@@ -102,6 +102,9 @@ def _post_macos_key(keycode: int, flags: int = 0) -> bool:
 def _post_macos_paste() -> bool:
     import Quartz
 
+    if hasattr(Quartz, 'CGPreflightPostEventAccess') and not Quartz.CGPreflightPostEventAccess():
+        logger.warning("缺少辅助功能权限，识别结果保留在剪贴板中")
+        return False
     if _post_macos_key(0x09, Quartz.kCGEventFlagMaskCommand):
         return True
     result = subprocess.run(
@@ -158,6 +161,24 @@ def save_and_restore_clipboard():
             logger.debug("剪贴板已恢复")
 
 
+def _snapshot_macos():
+    from AppKit import NSPasteboard, NSPasteboardItem
+
+    board = NSPasteboard.generalPasteboard()
+    version = board.changeCount()
+    items = []
+    for source in board.pasteboardItems() or ():
+        item = NSPasteboardItem.alloc().init()
+        for kind in source.types():
+            data = source.dataForType_(kind)
+            if data is None or not item.setData_forType_(data, kind):
+                raise RuntimeError(f"无法保存剪贴板类型 {kind}")
+        items.append(item)
+    if board.changeCount() != version:
+        raise RuntimeError("剪贴板已变化")
+    return board, items
+
+
 async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
     """
     写入剪贴板并模拟粘贴（macOS: Cmd+V，Windows/Linux: Ctrl+V）。
@@ -166,7 +187,14 @@ async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
     """
     is_macos = platform.system() == 'Darwin'
     original: Optional[str] = None
-    if restore_clipboard:
+    board = None
+    if restore_clipboard and is_macos:
+        try:
+            board, items = _snapshot_macos()
+        except Exception as exc:
+            logger.warning(f"无法备份剪贴板，跳过粘贴，请从菜单栏复制最近结果: {exc}")
+            return False
+    elif restore_clipboard:
         original = safe_paste()
 
     if not safe_copy(text):
@@ -174,6 +202,10 @@ async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
         return False
 
     if is_macos:
+        if board is not None:
+            version = board.changeCount()
+            if safe_paste() != text:
+                return False
         pasted = _post_macos_paste()
     else:
         from pynput import keyboard as pynput_kb
@@ -182,10 +214,15 @@ async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
             controller.tap('v')
         pasted = True
 
-    if pasted and restore_clipboard and original is not None:
-        delay = getattr(Config, 'macos_paste_restore_delay', 0.15) if is_macos else 0.1
-        await asyncio.sleep(delay)
-        if safe_copy(original):
-            logger.debug("剪贴板已恢复")
+    if pasted and board is not None:
+        await asyncio.sleep(getattr(Config, 'macos_paste_restore_delay', 0.15))
+        if board.changeCount() == version:
+            board.clearContents()
+            if items and not board.writeObjects_(items):
+                logger.warning("恢复剪贴板失败")
+    elif pasted and original is not None:
+        await asyncio.sleep(0.1)
+        if safe_paste() == text:
+            safe_copy(original)
 
     return pasted

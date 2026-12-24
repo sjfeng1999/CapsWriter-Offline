@@ -72,6 +72,8 @@ class ShortcutTask:
 
     def launch(self) -> None:
         """启动录音任务"""
+        if self.state.recording:
+            return
         logger.info(f"[{self.shortcut.key}] 触发：开始录音")
 
         # macOS 按需开流模式下，仅在真正开始录音时打开麦克风
@@ -86,7 +88,8 @@ class ShortcutTask:
         self.is_recording = True
         sample_rate = getattr(stream_mgr, 'sample_rate', 48000) if stream_mgr is not None else 48000
 
-        # 将开始标志放入队列
+        # 每次录音独占队列，迟到的回调或上一任务的取消不能影响下一次。
+        self.state.queue_in = asyncio.Queue()
         asyncio.run_coroutine_threadsafe(
             self.state.queue_in.put({
                 'type': 'begin',
@@ -112,7 +115,9 @@ class ShortcutTask:
 
     def cancel(self) -> None:
         """取消录音任务（时间过短或组合键打断）"""
-        logger.debug(f"[{self.shortcut.key}] 取消录音任务（时间过短）")
+        if not self.is_recording:
+            return
+        logger.debug(f"[{self.shortcut.key}] 取消录音任务")
 
         self.is_recording = False
         self.state.stop_recording()
@@ -128,6 +133,9 @@ class ShortcutTask:
 
     def finish(self) -> None:
         """完成录音任务"""
+        if not self.is_recording:
+            return
+        queue = self.state.queue_in
         logger.info(f"[{self.shortcut.key}] 释放：完成录音")
 
         self.is_recording = False
@@ -135,7 +143,7 @@ class ShortcutTask:
         self._status.stop()
 
         asyncio.run_coroutine_threadsafe(
-            self.state.queue_in.put({
+            queue.put({
                 'type': 'finish',
                 'time': time.time(),
                 'data': None

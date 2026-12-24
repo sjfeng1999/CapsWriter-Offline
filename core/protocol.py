@@ -36,6 +36,7 @@ class AudioMessage:
     context: str = ''
     language: str = 'auto'
     hotword_threshold: Optional[float] = None  # 非空时请求服务端复核热词
+    cancelled: bool = False  # 丢弃同一任务的未完成录音
 
     def to_json(self) -> str:
         """序列化为 JSON 字符串"""
@@ -55,6 +56,7 @@ class AudioMessage:
             context=data.get('context', ''),
             language=data.get('language', 'auto'),
             hotword_threshold=data.get('hotword_threshold'),
+            cancelled=data.get('cancelled', False),
         )
 
 

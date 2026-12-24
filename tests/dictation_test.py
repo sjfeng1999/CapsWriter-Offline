@@ -25,7 +25,7 @@ class DictationTest(unittest.IsolatedAsyncioTestCase):
         state.queue_in.put_nowait(dict(type="finish"))
         with patch.multiple(ClientConfig, threshold=0.3, save_audio=save), \
                 patch.object(recorder, 'AudioFileManager') as files:
-            def create(channels, timestamp):
+            def create(channels, timestamp, sample_rate):
                 files.return_value.file_path = "mic.wav"
                 return "mic.wav", None
 
@@ -38,7 +38,7 @@ class DictationTest(unittest.IsolatedAsyncioTestCase):
         if save:
             saved = np.concatenate([call.args[0] for call in files.return_value.write.call_args_list])
             np.testing.assert_array_equal(saved, np.concatenate(blocks))
-            files.return_value.create.assert_called_once()
+            files.return_value.create.assert_called_once_with(1, 0.0, 48000)
             files.return_value.finish.assert_called_once()
         return np.frombuffer(b''.join(base64.b64decode(m.data) for m in messages), np.float32)
 
@@ -75,3 +75,71 @@ class LevelTest(unittest.TestCase):
         task.type = "file"
         original = process_audio_task(task, Result("test", "socket", "file"))
         np.testing.assert_array_equal(original, raw)
+
+
+class CancellationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_and_new_recording_do_not_share_audio(self):
+        from core.server.connection.ws_recv import AudioCache, message_handler
+        from core.protocol import AudioMessage
+        import json
+        from queue import Queue
+
+        cache = AudioCache()
+        server = SimpleNamespace(state=SimpleNamespace(queue_in=Queue()))
+        socket = SimpleNamespace(id="connection")
+
+        async def send(message):
+            await message_handler(socket, AudioMessage.from_dict(json.loads(message.to_json())), cache, server)
+            return True
+
+        state = SimpleNamespace(queue_in=asyncio.Queue())
+        app = SimpleNamespace(state=state, ws=SimpleNamespace(is_connected=True, send=send))
+        with patch("core.server.connection.ws_recv.status_mic"), patch.object(ClientConfig, "save_audio", False):
+            for value in (0.125, 0.25):
+                state.queue_in = asyncio.Queue()
+                task = asyncio.create_task(recorder.AudioRecorder(app).record_and_send())
+                state.queue_in.put_nowait(dict(type="begin", time=0., sample_rate=16000))
+                state.queue_in.put_nowait(dict(type="data", time=0.4, data=np.full((6400, 1), value, np.float32)))
+                await asyncio.sleep(0)
+                self.assertAlmostEqual(cache.duration, 0.4)
+                if value == 0.125:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertEqual(cache.duration, 0)
+                else:
+                    state.queue_in.put_nowait(dict(type="finish"))
+                    await task
+            result = server.state.queue_in.get_nowait()
+            np.testing.assert_array_equal(np.frombuffer(result.data, np.float32), np.full(6400, 0.25))
+            self.assertTrue(server.state.queue_in.empty())
+
+    async def test_missing_cancel_and_late_cancel_after_segmentation(self):
+        from queue import Queue
+        from core.protocol import AudioMessage
+        from core.server.connection.ws_recv import AudioCache, message_handler
+        from core.server.worker.task_handler import TaskBuffer
+        from core.server.state import WorkerState
+
+        cache = AudioCache()
+        queue = Queue()
+        server = SimpleNamespace(state=SimpleNamespace(queue_in=queue))
+        socket = SimpleNamespace(id="connection")
+
+        async def send(task_id, payload=b"", final=False, cancelled=False):
+            msg = AudioMessage(task_id, "mic", base64.b64encode(payload).decode(), final, 0,
+                               seg_duration=1, seg_overlap=0, cancelled=cancelled)
+            await message_handler(socket, msg, cache, server)
+
+        with patch("core.server.connection.ws_recv.status_mic"):
+            await send("old", bytes(65000))
+            await send("new", b"new audio")
+            await send("old", cancelled=True)
+            await send("new", final=True)
+        state = WorkerState()
+        buffer = TaskBuffer(state)
+        while not queue.empty():
+            buffer.enqueue(queue.get_nowait())
+        self.assertNotIn("old", state.sessions)
+        self.assertEqual(buffer.pop().data, b"new audio")
+        self.assertTrue(buffer.is_empty)

@@ -30,69 +30,49 @@ if TYPE_CHECKING:
 
 
 class _MicResampler:
-    """跨录音块连续降采样到 16 kHz；48 kHz 走低通 FIR 滤波，其余采样率走连续线性重采样。"""
-
-    _step = AudioStreamManager.SAMPLE_RATE // AudioFormat.SAMPLE_RATE
-    _half = 10 * _step
-    _kernel = np.sinc(np.arange(-_half, _half + 1) / _step) * np.kaiser(2 * _half + 1, 5)
-    _kernel = (_kernel / _kernel.sum()).astype(np.float32)
+    """跨块低通滤波后重采样，整数相位避免非整倍采样率发生累计漂移。"""
 
     def __init__(self, input_rate: int = AudioStreamManager.SAMPLE_RATE):
         self.input_rate = int(input_rate)
-        self._pending = np.zeros(self._half, dtype=np.float32)
-        self._ratio = self.input_rate / AudioFormat.SAMPLE_RATE
-        self._phase = 0.0
+        self._phase = 0
         self._tail = np.empty(0, dtype=np.float32)
+        if self.input_rate > AudioFormat.SAMPLE_RATE:
+            ratio = self.input_rate / AudioFormat.SAMPLE_RATE
+            self._half = int(np.ceil(10 * ratio))
+            kernel = np.sinc(np.arange(-self._half, self._half + 1) / ratio)
+            kernel *= np.kaiser(len(kernel), 5)
+            self._kernel = (kernel / kernel.sum()).astype(np.float32)
+            self._pending = np.zeros(self._half, dtype=np.float32)
 
     def process(self, mono: np.ndarray, final: bool) -> np.ndarray:
-        if self.input_rate == AudioFormat.SAMPLE_RATE:
+        rate = AudioFormat.SAMPLE_RATE
+        if self.input_rate == rate:
             return mono.astype(np.float32, copy=False)
 
-        if self.input_rate == AudioStreamManager.SAMPLE_RATE:
+        if self.input_rate > rate:
             samples = np.concatenate((self._pending, mono))
             if final:
                 samples = np.pad(samples, (0, self._half))
             if len(samples) < len(self._kernel):
                 self._pending = samples
                 return np.empty(0, dtype=np.float32)
+            mono = np.convolve(samples, self._kernel, mode="valid")
+            self._pending = samples[len(mono):].copy()
 
-            output = np.convolve(samples, self._kernel, mode="valid")[::self._step]
-            self._pending = samples[len(output) * self._step:].copy()
-            return output
-
-        # 非 48k/16k 设备（如 macOS 44.1 kHz / 24 kHz 蓝牙或外置麦）连续重采样到 16 kHz
-        samples = np.concatenate((self._tail, mono.astype(np.float32, copy=False)))
-        if len(samples) == 0:
+        samples = np.concatenate((self._tail, mono))
+        if not len(samples):
             return np.empty(0, dtype=np.float32)
-        if len(samples) == 1:
-            if final:
-                self._tail = np.empty(0, dtype=np.float32)
-                return samples.copy()
-            self._tail = samples
-            return np.empty(0, dtype=np.float32)
+        stop = len(samples) * rate if final else (len(samples) - 1) * rate + 1
+        positions = np.arange(self._phase, stop, self.input_rate, dtype=np.int64)
+        idx, rem = np.divmod(positions, rate)
+        frac = rem.astype(np.float32) / rate
+        result = samples[idx] * (1 - frac) + samples[np.minimum(idx + 1, len(samples) - 1)] * frac
 
-        limit = len(samples) - 1
-        if self._phase > limit:
-            self._tail = samples[-1:].copy()
-            self._phase -= limit
-            return np.empty(0, dtype=np.float32)
-
-        n_out = int(np.floor((limit - self._phase) / self._ratio)) + 1
-        positions = self._phase + np.arange(n_out, dtype=np.float64) * self._ratio
-        idx = np.floor(positions).astype(np.int64)
-        frac = (positions - idx).astype(np.float32)
-        next_idx = np.minimum(idx + 1, limit)
-        output = samples[idx] * (1.0 - frac) + samples[next_idx] * frac
-
-        next_pos = self._phase + n_out * self._ratio
-        consumed = int(np.floor(next_pos))
-        if final:
-            self._tail = np.empty(0, dtype=np.float32)
-            self._phase = 0.0
-        else:
-            self._tail = samples[consumed:].copy()
-            self._phase = next_pos - consumed
-        return output.astype(np.float32, copy=False)
+        next_pos = self._phase + len(positions) * self.input_rate
+        consumed = min(next_pos // rate, len(samples))
+        self._tail = samples[consumed:].copy()
+        self._phase = next_pos - consumed * rate
+        return result.astype(np.float32, copy=False)
 
 
 class AudioRecorder:
@@ -113,6 +93,7 @@ class AudioRecorder:
             app: 客户端 App 实例
         """
         self.app = app
+        self._queue = app.state.queue_in
         self.task_id: Optional[str] = None
         self._file_manager: Optional[AudioFileManager] = None
         self._start_time: float = 0.0
@@ -150,6 +131,7 @@ class AudioRecorder:
         从队列中读取音频数据，保存到文件（如果启用），
         并发送到服务端进行识别。
         """
+        sent_audio = False
         try:
             # 生成唯一任务 ID
             self.task_id = str(uuid.uuid1())
@@ -162,8 +144,8 @@ class AudioRecorder:
             resampler = _MicResampler(input_rate)
             self._file_manager = AudioFileManager() if Config.save_audio else None
 
-            while task := await self.state.queue_in.get():
-                self.state.queue_in.task_done()
+            while task := await self._queue.get():
+                self._queue.task_done()
                 if task['type'] == 'begin':
                     self._start_time = task['time']
                     input_rate = int(task.get('sample_rate') or AudioStreamManager.SAMPLE_RATE)
@@ -181,7 +163,7 @@ class AudioRecorder:
                     cache.clear()
                     if self._file_manager:
                         if self._file_manager.file_path is None:
-                            path, _ = self._file_manager.create(data.shape[1], self._start_time)
+                            path, _ = self._file_manager.create(data.shape[1], self._start_time, input_rate)
                             self.state.register_audio_file(self.task_id, path)
                         self._file_manager.write(data)
                     self._duration += len(data) / input_rate
@@ -208,27 +190,25 @@ class AudioRecorder:
                     context=Config.context,
                     language=Config.language,
                 )
-                asyncio.create_task(self._send_message(message))
+                sent_audio = True
+                await self._send_message(message)
                 if final:
                     break
 
         except asyncio.CancelledError:
-            # 录音被取消（短按时间过短 / 单击模式超时取消）。
-            # 此时本会话的 begin 以及阈值前积攒的 data 可能还残留在全局
-            # queue_in 中，而该队列由所有录音会话共用。若不清理，下一次
-            # record_and_send() 会读到带旧 task_id 语义的脏数据，导致
-            # 「前文丢失 / 旧结果混入」的串线问题。
-            drained = 0
-            while True:
-                try:
-                    self.state.queue_in.get_nowait()
-                    self.state.queue_in.task_done()
-                    drained += 1
-                except asyncio.QueueEmpty:
-                    break
-            logger.debug(
-                f"录音任务被取消，已排空队列残留 {drained} 条，任务ID: {self.task_id}"
-            )
+            if self._file_manager is not None:
+                path = self._file_manager.finish()
+                self.state.pop_audio_file(self.task_id)
+                if path:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("取消录音后无法删除临时文件", exc_info=True)
+            if sent_audio:
+                await self._send_message(AudioMessage(
+                    task_id=self.task_id, source="mic", data="", is_final=False,
+                    time_start=self._start_time, cancelled=True,
+                ))
             raise
 
         except Exception as e:

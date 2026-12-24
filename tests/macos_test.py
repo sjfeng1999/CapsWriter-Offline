@@ -118,9 +118,11 @@ class MacOSClipboardTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_paste_preserves_recognized_text_in_clipboard(self):
         from core.client.clipboard import clipboard
 
+        board = Mock()
         copied = []
         with patch.object(clipboard.platform, "system", return_value="Darwin"), \
-                patch.object(clipboard, "safe_paste", return_value="旧剪贴板"), \
+                patch.object(clipboard, "_snapshot_macos", return_value=(board, ["旧剪贴板"])), \
+                patch.object(clipboard, "safe_paste", return_value="新识别文本"), \
                 patch.object(clipboard, "safe_copy", side_effect=lambda s: copied.append(s) or True), \
                 patch.object(clipboard, "_post_macos_paste", return_value=False):
             pasted = await clipboard.paste_text("新识别文本", restore_clipboard=True)
@@ -130,15 +132,31 @@ class MacOSClipboardTest(unittest.IsolatedAsyncioTestCase):
     async def test_successful_paste_restores_original_clipboard(self):
         from core.client.clipboard import clipboard
 
+        board = Mock()
         copied = []
         with patch.object(clipboard.platform, "system", return_value="Darwin"), \
-                patch.object(clipboard, "safe_paste", return_value="旧剪贴板"), \
+                patch.object(clipboard, "_snapshot_macos", return_value=(board, ["旧剪贴板"])), \
+                patch.object(clipboard, "safe_paste", return_value="新识别文本"), \
                 patch.object(clipboard, "safe_copy", side_effect=lambda s: copied.append(s) or True), \
                 patch.object(clipboard, "_post_macos_paste", return_value=True), \
                 patch.object(clipboard.Config, "macos_paste_restore_delay", 0.0):
             pasted = await clipboard.paste_text("新识别文本", restore_clipboard=True)
         self.assertTrue(pasted)
-        self.assertEqual(copied, ["新识别文本", "旧剪贴板"])
+        self.assertEqual(copied, ["新识别文本"])
+        board.writeObjects_.assert_called_once_with(["旧剪贴板"])
+
+    async def test_another_copy_wins_while_paste_is_in_flight(self):
+        from core.client.clipboard import clipboard
+        board = Mock()
+        board.changeCount.side_effect = [5, 6]
+        with patch.object(clipboard.platform, "system", return_value="Darwin"), \
+                patch.object(clipboard, "_snapshot_macos", return_value=(board, ["旧内容"])), \
+                patch.object(clipboard, "safe_paste", return_value="新识别文本"), \
+                patch.object(clipboard, "safe_copy", return_value=True), \
+                patch.object(clipboard, "_post_macos_paste", return_value=True), \
+                patch.object(clipboard.Config, "macos_paste_restore_delay", 0.0):
+            await clipboard.paste_text("新识别文本")
+        board.clearContents.assert_not_called()
 
     def test_windows_safe_copy_passes_str_to_pyclip(self):
         from core.client.clipboard import clipboard
@@ -245,3 +263,53 @@ class MacOSServerAdaptationTest(unittest.TestCase):
             srv.start()
         srv.process_manager.start.assert_not_called()
         self.assertFalse(srv.is_alive)
+
+
+class MacOSSafetyTest(unittest.TestCase):
+    def test_timeout_cancels_active_task_even_when_listener_recovers(self):
+        from core.client.shortcut.macos_listener import MacOSEventTapListener
+        from core.client.shortcut.shortcut_manager import ShortcutManager
+        from core.client.shortcut.task import ShortcutTask
+        from core.client.state import ClientState
+
+        app = SimpleNamespace(state=ClientState(recording=True), stream=Mock())
+        task = ShortcutTask(app, SimpleNamespace(key="fn"))
+        future = task.task = Mock()
+        task.is_recording = True
+        manager = ShortcutManager.__new__(ShortcutManager)
+        manager.tasks = {"fn": task}
+        listener = MacOSEventTapListener({"fn": False}, manager._on_macos_action)
+        listener._tap = object()
+        listener._state_machine.on_flags_changed(0x3F, 0x00800000)
+        quartz = SimpleNamespace(kCGEventTapDisabledByTimeout=1, CGEventTapEnable=Mock())
+        with self.assertLogs("client", level="WARNING"):
+            listener._handle_tap_disabled(quartz, 1)
+        listener._dispatcher.submit(lambda: None).result(timeout=2)
+        self.assertFalse(app.state.recording)
+        self.assertFalse(task.is_recording)
+        future.cancel.assert_called_once()
+        app.stream.stop_recording_session.assert_called_once()
+        self.assertEqual(listener._state_machine.on_flags_changed(0x3F, 0), [])
+        listener.stop()
+
+    @unittest.skipIf(sys.platform == "win32", "macOS 使用 POSIX 文件锁")
+    def test_unlocked_and_reused_pid_are_ignored(self):
+        from tempfile import TemporaryDirectory
+        from macos import processes
+
+        with TemporaryDirectory() as tmp, patch.object(processes.psutil, "Process") as lookup:
+            path = Path(tmp) / "client.pid"
+            path.write_text("34567")
+            processes.stop_instance(path)
+            lookup.assert_not_called()
+            process = lookup.return_value
+            process.pid = 34567
+            process.create_time.return_value = 12
+            process.exe.return_value = "/usr/bin/python3"
+            process.uids.return_value.effective = processes.os.geteuid()
+            with processes.claim_instance(path):
+                self.assertIsNone(processes.claim_instance(path))
+                process.create_time.return_value = 13
+                processes.stop_instance(path)
+                process.terminate.assert_not_called()
+                process.kill.assert_not_called()

@@ -1,7 +1,5 @@
 """基于本地 Qwen 的统一听写整理器：上下文数字规范、同音与术语纠错、口语去重。"""
-import difflib
-import re
-
+from .edit_guard import apply_guards
 from .qwen_prompt import CachedPrompt, CONTEXT_SIZE
 
 _VERIFY_CHUNK_INITIAL = 48
@@ -9,10 +7,6 @@ _VERIFY_CHUNK_RESYNC = 8
 _VERIFY_CHUNK_MAX = 64
 _RESYNC_WINDOW = 20
 _RESYNC_PAIR_WINDOW = 24
-
-_PROTECTED = re.compile(r"`[^`]*`|“[^”]*”|「[^」]*」|‘[^’]*’|'[^']*'|\"[^\"]*\"")
-_NUM_CHARS = re.compile(r"[0-9零〇一二两三四五六七八九十百千万亿幺点分之比%/:.+-]")
-_EN_TERM = re.compile(r"[A-Za-z][A-Za-z0-9._+-]*")
 
 
 def build_prompt(*, semantics: bool = True, repetitions: bool = True, format_numbers: bool = True):
@@ -67,61 +61,6 @@ def build_prompt(*, semantics: bool = True, repetitions: bool = True, format_num
             ("<text>让我想想，明天再说说，这个特别特别好！</text>", "让我想想，明天再说说，这个特别特别好！"),
         ])
     return instruction, tuple(examples)
-
-
-def _is_nearby_duplicate(text: str, start: int, end: int) -> bool:
-    """判断被删片段是否紧邻相同文本（口吃重复）。"""
-    span = text[start:end].strip("，, ")
-    if not span:
-        return True
-    before = text[max(0, start - len(span) - 2):start]
-    after = text[end:min(len(text), end + len(span) + 2)]
-    return span in before or span in after
-
-
-def apply_guards(original: str, edited: str, confirm=None) -> str:
-    """对模型输出执行最小契约校验：防跑偏/问答、保引号、按需音频复核英文术语。"""
-    edited = edited.strip()
-    if not edited or edited == original or "\n" in edited or "\r" in edited:
-        return original
-    if len(edited) > len(original) + max(12, len(original) // 3):
-        return original
-
-    orig_skeleton = _NUM_CHARS.sub("", original)
-    edit_skeleton = _NUM_CHARS.sub("", edited)
-    if len(orig_skeleton) >= 4:
-        matcher = difflib.SequenceMatcher(None, orig_skeleton, edit_skeleton, autojunk=False)
-        preserved = sum(block.size for block in matcher.get_matching_blocks()) / len(orig_skeleton)
-        if preserved < 0.5:
-            return original
-
-    protected = [m.span() for m in _PROTECTED.finditer(original)]
-    parts = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, original, edited, autojunk=False).get_opcodes():
-        if tag == "equal":
-            parts.append(original[i1:i2])
-            continue
-        if any(i1 < b and i2 > a for a, b in protected):
-            parts.append(original[i1:i2])
-            continue
-        src = original[i1:i2]
-        dst = edited[j1:j2]
-        if tag == "delete" and len(src) >= 5 and not _is_nearby_duplicate(original, i1, i2):
-            parts.append(src)
-            continue
-        if tag == "replace" and confirm is not None:
-            dst_word = dst.strip()
-            src_word = src.strip()
-            if _EN_TERM.fullmatch(dst_word) and not _EN_TERM.fullmatch(src_word):
-                if not confirm(original, i1, i2, dst_word):
-                    parts.append(src)
-                    continue
-            elif not dst.isascii() and not _NUM_CHARS.search(src + dst):
-                if not confirm(original, i1, i2, dst):
-                    parts.append(src)
-                    continue
-        parts.append(dst)
-    return "".join(parts)
 
 
 class DictationEditor(CachedPrompt):
@@ -190,14 +129,14 @@ class DictationEditor(CachedPrompt):
                     return pos
         return None
 
-    def edit(self, text: str) -> str:
+    def edit(self, text: str) -> str | None:
         original = self.model.tokenize(text, parse_special=False)
         if not original:
-            return text
+            return None
         user_tokens = self._open_tag + original + self._close_tag
         kv_budget = CONTEXT_SIZE - len(self.prefix) - len(user_tokens) - len(self.suffix) - 8
         if len(original) > kv_budget:
-            return text
+            return None
         max_out = min(len(original) + max(16, len(original) // 2), kv_budget)
 
         eos = self.model.eos_token
@@ -256,6 +195,6 @@ class DictationEditor(CachedPrompt):
                     if cooldown > 0:
                         cooldown -= 1
 
-            return self.model.detokenize(output) if finished else text
+            return self.model.detokenize(output) if finished else None
         finally:
             self._restore()

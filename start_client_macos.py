@@ -13,7 +13,6 @@ CapsWriter macOS 原生菜单栏应用入口（点击 CapsWriter.app 即可运�
 
 from __future__ import annotations
 
-import atexit
 import os
 import signal
 import socket
@@ -29,13 +28,11 @@ os.chdir(PROJECT_ROOT)
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-STATE_DIR = Path.home() / '.capswriter' / 'state'
-CLIENT_PID_FILE = STATE_DIR / 'client.pid'
-SERVER_PID_FILE = STATE_DIR / 'server.pid'
+from macos.processes import CLIENT_PID, SERVER_PID, claim_instance, running_instance
 
 _client = None
 _client_lock = threading.Lock()
-_managed_server_pid: int | None = None
+_managed_server: subprocess.Popen | None = None
 _server_mode = 'starting'  # 'managed' | 'existing' | 'remote' | 'starting' | 'error'
 _server_error: str | None = None
 _im_requested_once = False
@@ -52,30 +49,6 @@ _last_icon_key = None
 _last_sigint_time = 0.0
 
 
-def _pid_alive(path: Path) -> int | None:
-    try:
-        pid = int(path.read_text(encoding='utf-8').strip())
-        if pid == os.getpid():
-            return None
-        os.kill(pid, 0)
-        return pid
-    except Exception:
-        return None
-
-
-def _write_pid(path: Path, pid: int) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    path.write_text(str(pid), encoding='utf-8')
-
-
-def _clear_pid(path: Path, expected_pid: int) -> None:
-    try:
-        if path.exists() and path.read_text(encoding='utf-8').strip() == str(expected_pid):
-            path.unlink(missing_ok=True)
-    except Exception:
-        pass
-
-
 def _port_open(host: str, port: int, timeout: float = 0.25) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -90,7 +63,7 @@ def _is_local_addr(addr: str) -> bool:
 
 def _ensure_local_server() -> None:
     """在本地模式下自动启动 start_server.py（若尚未运行）。"""
-    global _managed_server_pid, _server_mode, _server_error
+    global _managed_server, _server_mode, _server_error
 
     from config_client import ClientConfig
     host = str(ClientConfig.addr)
@@ -101,7 +74,7 @@ def _ensure_local_server() -> None:
         return
 
     check_host = '127.0.0.1' if host == '0.0.0.0' else host
-    if _port_open(check_host, port) or _pid_alive(SERVER_PID_FILE):
+    if os.getenv("CAPSWRITER_LAUNCHD_SERVER") or _port_open(check_host, port) or running_instance(SERVER_PID):
         _server_mode = 'existing'
         return
 
@@ -121,12 +94,11 @@ def _ensure_local_server() -> None:
             env=env,
             start_new_session=True,
             stdin=subprocess.DEVNULL,
-            stdout=log_fp,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.DEVNULL,
+            stderr=log_fp,
         )
         log_fp.close()
-        _managed_server_pid = proc.pid
-        _write_pid(SERVER_PID_FILE, proc.pid)
+        _managed_server = proc
         _server_mode = 'managed'
     except Exception as exc:
         _server_mode = 'error'
@@ -136,25 +108,15 @@ def _ensure_local_server() -> None:
 
 def _stop_managed_server() -> None:
     """仅停止由本 App 进程自动拉起的本地服务端。"""
-    global _managed_server_pid
-    pid = _managed_server_pid
-    _managed_server_pid = None
-    if pid is None:
+    global _managed_server
+    proc, _managed_server = _managed_server, None
+    if proc is None or proc.poll() is not None:
         return
+    proc.terminate()
     try:
-        os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.08)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        pass
-    _clear_pid(SERVER_PID_FILE, pid)
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def _get_client():
@@ -286,9 +248,9 @@ def main() -> int:
         CapsWriterClient(enable_tray=False).start()
         return 0
 
-    existing_client = _pid_alive(CLIENT_PID_FILE)
-    if existing_client is not None:
-        print(f"[CapsWriter.app] 已有客户端实例在运行 (PID {existing_client})，跳过重复启动。")
+    instance = claim_instance(CLIENT_PID)
+    if instance is None:
+        print("[CapsWriter.app] 已有客户端实例在运行，跳过重复启动。")
         return 0
 
     from AppKit import (
@@ -316,11 +278,11 @@ def main() -> int:
         if img is not None and img.isValid():
             nsapp.setApplicationIconImage_(img)
 
-    my_pid = os.getpid()
-    _write_pid(CLIENT_PID_FILE, my_pid)
-    atexit.register(_clear_pid, CLIENT_PID_FILE, my_pid)
+    cleanup_lock = threading.Lock()
 
     def _critical_cleanup() -> None:
+        if not cleanup_lock.acquire(blocking=False):
+            return
         def _watchdog():
             time.sleep(2.5)
             os._exit(0)
@@ -336,7 +298,6 @@ def main() -> int:
             except Exception:
                 pass
         _stop_managed_server()
-        _clear_pid(CLIENT_PID_FILE, my_pid)
         os._exit(0)
 
     sig_r, sig_w = os.pipe()
@@ -362,7 +323,7 @@ def main() -> int:
         else:
             _critical_cleanup()
 
-    signal.signal(signal.SIGTERM, lambda s, f: _critical_cleanup())
+    signal.signal(signal.SIGTERM, lambda s, f: None)
     signal.signal(signal.SIGINT, _on_sigint)
     signal.set_wakeup_fd(sig_w)
     threading.Thread(target=_sigterm_watcher, daemon=True, name="SigtermWatcher").start()

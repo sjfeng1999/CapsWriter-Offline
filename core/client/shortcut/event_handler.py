@@ -30,7 +30,7 @@ class ShortcutEventHandler:
         self.pool = pool
         self.emulator = emulator
 
-    def handle_keydown(self, key_name, task) -> None:
+    def handle_keydown(self, key_name, task, *, start_immediately=False) -> None:
         """处理按键按下事件"""
         # 长按模式
         if task.shortcut.hold_mode:
@@ -44,8 +44,12 @@ class ShortcutEventHandler:
             task.pressed = True
             task.released = False
             task.event = Event()  # 创建新事件对象
-            self.pool.submit(self._count_down, task)
-            self.pool.submit(self._manage_task, task)
+            self.pool.submit(self._count_down, task.event, task.threshold)
+            # Mac 的串行分发器已脱离系统回调。开麦也在这里执行，避免撤权取消后线程池再启动录音。
+            was_recording = task.is_recording
+            if start_immediately and not was_recording:
+                task.launch()
+            self.pool.submit(self._manage_task, task, task.event, was_recording, start_immediately)
 
     def handle_keyup(self, key_name, task) -> None:
         """处理按键释放事件"""
@@ -80,19 +84,20 @@ class ShortcutEventHandler:
             logger.debug(f"[{key_name}] 安排异步补发按键")
             self.pool.submit(self.emulator.emulate_key, key_name)
 
-    def _count_down(self, task) -> None:
+    def _count_down(self, event, threshold) -> None:
         """倒计时（单击模式）"""
-        time.sleep(task.threshold)
-        task.event.set()
+        time.sleep(threshold)
+        event.set()
 
-    def _manage_task(self, task) -> None:
+    def _manage_task(self, task, event, was_recording, started) -> None:
         """管理录音任务（单击模式）"""
-        was_recording = task.is_recording
-
-        if not was_recording:
+        if not was_recording and not started:
             task.launch()
 
-        if task.event.wait(timeout=task.threshold * 0.8):
+        released = event.wait(timeout=task.threshold * 0.8)
+        if event is not task.event:
+            return
+        if released:
             if task.is_recording and was_recording:
                 task.finish()
         else:
