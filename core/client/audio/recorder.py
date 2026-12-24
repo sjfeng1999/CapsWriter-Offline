@@ -14,20 +14,43 @@ import uuid
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
-import websockets
 
 from config_client import ClientConfig as Config
 from core.client.state import console
 from core.client.audio.file_manager import AudioFileManager
 from core.client.connection import WebSocketManager
+from core.constants import AudioFormat
 from core.protocol import AudioMessage
+from .stream import AudioStreamManager
 from . import logger
 
 if TYPE_CHECKING:
     from core.client.state import ClientState
     from core.client.app import CapsWriterClient
 
-# 日志记录器
+
+class _MicResampler:
+    """跨录音块连续低通滤波，在松键时补齐滤波器尾部。"""
+
+    _step = AudioStreamManager.SAMPLE_RATE // AudioFormat.SAMPLE_RATE
+    _half = 10 * _step
+    _kernel = np.sinc(np.arange(-_half, _half + 1) / _step) * np.kaiser(2 * _half + 1, 5)
+    _kernel = (_kernel / _kernel.sum()).astype(np.float32)
+
+    def __init__(self):
+        self._pending = np.zeros(self._half, dtype=np.float32)
+
+    def process(self, mono: np.ndarray, final: bool) -> np.ndarray:
+        samples = np.concatenate((self._pending, mono))
+        if final:
+            samples = np.pad(samples, (0, self._half))
+        if len(samples) < len(self._kernel):
+            self._pending = samples
+            return np.empty(0, dtype=np.float32)
+
+        output = np.convolve(samples, self._kernel, mode="valid")[::self._step]
+        self._pending = samples[len(output) * self._step:].copy()
+        return output
 
 
 class AudioRecorder:
@@ -52,7 +75,6 @@ class AudioRecorder:
         self._file_manager: Optional[AudioFileManager] = None
         self._start_time: float = 0.0
         self._duration: float = 0.0
-        self._cache: list = []
 
     @property
     def state(self) -> ClientState:
@@ -93,111 +115,56 @@ class AudioRecorder:
 
             self._start_time = 0.0
             self._duration = 0.0
-            self._cache = []
-            
-            # 音频文件管理
-            file_path = None
-            if Config.save_audio:
-                self._file_manager = AudioFileManager()
-            
-            # 从队列读取数据
+            cache = []
+            resampler = _MicResampler()
+            self._file_manager = AudioFileManager() if Config.save_audio else None
+
             while task := await self.state.queue_in.get():
                 self.state.queue_in.task_done()
-                
                 if task['type'] == 'begin':
                     self._start_time = task['time']
-                    logger.debug(f"录音开始，时间戳: {self._start_time}")
-                    
-                elif task['type'] == 'data':
-                    # 在阈值之前积攒音频数据
+                    continue
+
+                final = task['type'] == 'finish'
+                if not final:
+                    cache.append(task['data'])
                     if task['time'] - self._start_time < Config.threshold:
-                        self._cache.append(task['data'])
                         continue
-                    
-                    # 创建音频文件
-                    if Config.save_audio and self._file_manager and file_path is None:
-                        file_path, _ = self._file_manager.create(
-                            task['data'].shape[1],
-                            self._start_time
-                        )
-                        self.state.register_audio_file(self.task_id, file_path)
-                        logger.debug(f"创建音频文件: {file_path}")
-                    
-                    # 获取音频数据
-                    if self._cache:
-                        data = np.concatenate(self._cache)
-                        self._cache.clear()
-                    else:
-                        data = task['data']
-                    
-                    # 保存音频至本地文件
-                    self._duration += len(data) / 48000
-                    if Config.save_audio and self._file_manager:
+
+                if cache:
+                    data = cache[0] if len(cache) == 1 else np.concatenate(cache)
+                    cache.clear()
+                    if self._file_manager:
+                        if self._file_manager.file_path is None:
+                            path, _ = self._file_manager.create(data.shape[1], self._start_time)
+                            self.state.register_audio_file(self.task_id, path)
                         self._file_manager.write(data)
-                    
-                    # 发送音频数据用于识别
-                    message = AudioMessage(
-                        task_id=self.task_id,
-                        source='mic',
-                        data=base64.b64encode(
-                            np.mean(data[::3], axis=1).tobytes()
-                        ).decode('utf-8'),
-                        is_final=False,
-                        time_start=self._start_time,
-                        seg_duration=Config.mic_seg_duration,
-                        seg_overlap=Config.mic_seg_overlap,
-                        context=Config.context,
-                        language=Config.language,
-                    )
-                    asyncio.create_task(self._send_message(message))
-                    
-                elif task['type'] == 'finish':
-                    # 如果有缓存的数据未发送，先发送缓存
-                    if self._cache:
-                        data = np.concatenate(self._cache)
-                        self._cache.clear()
-                        
-                        self._duration += len(data) / 48000
-                        if Config.save_audio and self._file_manager:
-                            self._file_manager.write(data)
+                    self._duration += len(data) / AudioStreamManager.SAMPLE_RATE
+                    mono = data.mean(axis=1)
+                else:
+                    mono = np.empty(0, dtype=np.float32)
 
-                        message = AudioMessage(
-                            task_id=self.task_id,
-                            source='mic',
-                            data=base64.b64encode(
-                                np.mean(data[::3], axis=1).tobytes()
-                            ).decode('utf-8'),
-                            is_final=False,
-                            time_start=self._start_time,
-                            seg_duration=Config.mic_seg_duration,
-                            seg_overlap=Config.mic_seg_overlap,
-                            context=Config.context,
-                            language=Config.language,
-                        )
-                        asyncio.create_task(self._send_message(message))
-
-                    # 完成写入本地文件
-                    if Config.save_audio and self._file_manager:
+                audio = resampler.process(mono, final)
+                if final:
+                    if self._file_manager:
                         self._file_manager.finish()
-                        logger.debug("完成音频文件写入")
-                    
                     console.print(f'任务标识：{self.task_id}')
                     console.print(f'    录音时长：{self._duration:.2f}s')
                     logger.info(f"录音任务完成，任务ID: {self.task_id}, 时长: {self._duration:.2f}s")
-                    
-                    # 告诉服务端音频片段结束了
-                    message = AudioMessage(
-                        task_id=self.task_id,
-                        source='mic',
-                        data='',
-                        is_final=True,
-                        time_start=self._start_time,
-                        seg_duration=Config.mic_seg_duration,
-                        seg_overlap=Config.mic_seg_overlap,
-                        context=Config.context,
-                        language=Config.language,
-                    )
-                    asyncio.create_task(self._send_message(message))
+
+                message = AudioMessage(
+                    task_id=self.task_id,
+                    source='mic',
+                    data=base64.b64encode(audio.tobytes()).decode('ascii'),
+                    is_final=final,
+                    time_start=self._start_time,
+                    seg_duration=Config.mic_seg_duration,
+                    seg_overlap=Config.mic_seg_overlap,
+                    context=Config.context,
+                    language=Config.language,
+                )
+                asyncio.create_task(self._send_message(message))
+                if final:
                     break
 
         except asyncio.CancelledError:
