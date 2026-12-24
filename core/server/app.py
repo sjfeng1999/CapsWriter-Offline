@@ -8,6 +8,7 @@ CapsWriter Offline 服务端主程序门面类 (Facade)
 """
 
 import os
+import sys
 import asyncio
 from pathlib import Path
 from config_server import ServerConfig as Config, __version__
@@ -89,6 +90,10 @@ class CapsWriterServer:
         
         注册信号处理、拉起子进程并进入网络服务监听循环。
         """
+        if sys.argv[1:2] == ["--download-models"]:
+            from core.tools.model_store import main
+            raise SystemExit(main(sys.argv[2:]))
+
         # 防连续触发
         if self.is_alive: return
         self.is_alive = True

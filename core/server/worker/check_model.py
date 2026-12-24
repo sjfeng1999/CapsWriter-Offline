@@ -93,13 +93,12 @@ def check_model() -> None:
                 error_msg += f'\n模型文件似乎错放到了上级目录，请确保放到：[bold yellow]{model_dir}[/bold yellow]\n'
                 break
 
-        # 提供统一下载页面链接
-        error_msg += f'\n模型发布页面：\n'
-        error_msg += f'[cyan]{ModelDownloadLinks.models_page}[/cyan]\n\n'
+        if model_type == "qwen_asr":
+            error_msg += "可运行 download-models.cmd 安装模型，支持断点续传。\n"
+            error_msg += f"[cyan]{ModelDownloadLinks.qwen_page}[/cyan]\n"
+        else:
+            error_msg += f"模型发布页面 [cyan]{ModelDownloadLinks.models_page}[/cyan]\n"
 
-        error_msg += f'请根据发布页说明，将模型解压到 [cyan]{ModelPaths.model_dir}[/cyan] 下的正确目录\n'
-        error_msg += '\n'
-        
         logger.error(error_msg)
         input('按回车退出')
         sys.exit(1)

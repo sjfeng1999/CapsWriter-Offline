@@ -2,15 +2,23 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+from http.client import HTTPException
 import json
 from pathlib import Path
 import shutil
 import time
+import zlib
 from urllib.request import Request, urlopen
 
 MANIFEST = json.loads(Path(__file__).with_name("weights.json").read_text(encoding="utf-8"))
 ROOT = Path(__file__).resolve().parents[2]
 PART_SIZE = MANIFEST["part_size"]
+# 上游 20260914 运行包对应的模型 ZIP 内，两个 ONNX 条目均使用原始 DEFLATE。
+_ARCHIVE = "https://github.com/HaujetZhao/CapsWriter-Offline/releases/download/models/Qwen3-ASR-1.7B-q5_k.zip"
+_PACKED = {
+    "qwen3_asr_encoder_frontend.onnx": (470874651, 18803812),
+    "qwen3_asr_encoder_backend.onnx": (120, 470874455),
+}
 
 
 def digest(path):
@@ -42,7 +50,11 @@ def _fetch(url, path, offset, size, total):
         else:
             raise OSError("该源不支持分段下载")
         with path.open("ab" if saved else "wb") as dest:
-            shutil.copyfileobj(source, dest, 1024 * 1024)
+            while block := source.read(1024 * 1024):
+                dest.write(block)
+                if dest.tell() // (64 * 1024**2) != saved // (64 * 1024**2):
+                    print(f"  {path.name} {dest.tell() / size:.0%}", flush=True)
+                saved = dest.tell()
     if path.stat().st_size != size:
         raise OSError("分段长度不符")
 
@@ -67,11 +79,31 @@ def _get_part(model, part, directory, source):
                     return path
                 path.unlink()
                 raise OSError("SHA-256 校验失败")
-            except OSError as exc:
+            except (OSError, HTTPException) as exc:
                 print(f"  {site} / {name} 下载未完成，{exc}", flush=True)
         if attempt == 0:
             time.sleep(1)
     raise OSError(f"{name} 下载失败，已保留进度，可重新运行")
+
+
+def _encoder_from_archive(target, cache, checksum):
+    offset, length = _PACKED[target.name]
+    compressed = cache / "encoder.deflate"
+    print(f"从上游模型包提取 {target.name}，跳过 Q5 解码器")
+    _fetch(_ARCHIVE, compressed, offset, length, 1951570656)
+    combined = cache / "combined.tmp"
+    try:
+        decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+        with compressed.open("rb") as src, combined.open("wb") as dest:
+            while block := src.read(1024 * 1024):
+                dest.write(decoder.decompress(block))
+            dest.write(decoder.flush())
+        if not decoder.eof or digest(combined) != checksum:
+            raise OSError("上游编码器校验失败")
+    except (OSError, zlib.error) as exc:
+        compressed.unlink()
+        raise OSError(f"无法提取 {target.name}") from exc
+    return combined
 
 
 def install(model, root, source="auto"):
@@ -79,27 +111,36 @@ def install(model, root, source="auto"):
     if target.exists():
         if target.stat().st_size == model["size"] and digest(target) == model["sha256"]:
             print(f"已具备 {target.name}")
+        elif target.name == "qwen3_asr_llm.gguf" and target.stat().st_size != model["size"]:
+            print(f"保留现有解码器 {target}。如需换成 Q8_0，请先将它移至备份目录。")
         else:
-            print(f"保留现有文件 {target}。如需更换，请先将它移至备份目录。")
+            raise OSError(f"现有文件校验不匹配，已保留 {target}。请移至备份目录后重试。")
         return
     cache = target.parent / (target.name + ".partial")
     cache.mkdir(parents=True, exist_ok=True)
     chunks = list(parts(model))
     print(f"下载 {target.name}（{model['size'] / 1e9:.2f} GB）", flush=True)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = [pool.submit(_get_part, model, part, cache, source) for part in chunks]
-        for job in as_completed(jobs):
-            job.result()
-    combined = cache / "combined.tmp"
-    with combined.open("wb") as output:
-        for name, *_ in chunks:
-            with (cache / name).open("rb") as part:
-                shutil.copyfileobj(part, output, 1024 * 1024)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(_get_part, model, part, cache, source) for part in chunks]
+            for job in as_completed(jobs):
+                job.result()
+    except (OSError, HTTPException):
+        if target.name not in _PACKED:
+            raise
+        combined = _encoder_from_archive(target, cache, model["sha256"])
+    else:
+        combined = cache / "combined.tmp"
+        with combined.open("wb") as output:
+            for name, *_ in chunks:
+                with (cache / name).open("rb") as part:
+                    shutil.copyfileobj(part, output, 1024 * 1024)
     if digest(combined) != model["sha256"]:
         raise OSError(f"{target.name} 整体校验失败")
     combined.replace(target)
     for name, *_ in chunks:
-        (cache / name).unlink()
+        (cache / name).unlink(missing_ok=True)
+    (cache / "encoder.deflate").unlink(missing_ok=True)
     cache.rmdir()
     print(f"已安装 {target}")
 
@@ -114,7 +155,7 @@ def main(args=None):
         if opts.role in ("all", model["role"]):
             try:
                 install(model, ROOT, opts.source)
-            except OSError as exc:
+            except (OSError, HTTPException) as exc:
                 print(exc)
                 failed = True
     return int(failed)

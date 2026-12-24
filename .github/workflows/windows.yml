@@ -1,0 +1,23 @@
+name: Publish CapsWriter for Windows
+on:
+  push:
+    tags: ['zh-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Package external scripts with the verified upstream runtime
+        run: python3 tools/prepare_windows.py CapsWriter-ZH-Win64.zip
+      - name: Publish Windows binaries without model weights
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "CapsWriter 中文听写 $GITHUB_REF_NAME" --notes-file docs/windows-release.md \
+            CapsWriter-ZH-Win64.zip CapsWriter-ZH-Win64.sha256
