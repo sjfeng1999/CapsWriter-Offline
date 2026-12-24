@@ -43,7 +43,7 @@ class QwenASREngine(BaseASREngine):
         stream: QwenASRStream, 
         context: Optional[str] = None,
         language: Optional[str] = None,
-        temperature: float = 0.4,
+        temperature: float = 0.0,
         **kwargs
     ):
         """

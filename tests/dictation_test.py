@@ -59,3 +59,19 @@ class DictationTest(unittest.IsolatedAsyncioTestCase):
         stereo = np.column_stack((speech, noise)).astype(np.float32)
         audio = await self.record(np.split(stereo, 20))
         np.testing.assert_allclose(audio[20:-20], speech[::3][20:-20] / 2, atol=0.003)
+
+
+class LevelTest(unittest.TestCase):
+    def test_mic_levels_and_file_passthrough(self):
+        from core.server.schema import Task, Result
+        from core.server.worker.audio import process_audio_task
+
+        raw = np.repeat(np.array([0.2, 0.02, 0.0], np.float32), [16000, 16000, 8000])
+        task = Task("mic", raw.tobytes(), 0, 0, "test", "socket", True, 0, 0)
+        audio = process_audio_task(task, Result("test", "socket", "mic"))
+        self.assertEqual(audio.dtype, np.float32)
+        self.assertEqual(len(audio), len(raw))
+        np.testing.assert_allclose(audio[[8000, 24000, -1]], [0.2, 0.08, 0.0])
+        task.type = "file"
+        original = process_audio_task(task, Result("test", "socket", "file"))
+        np.testing.assert_array_equal(original, raw)

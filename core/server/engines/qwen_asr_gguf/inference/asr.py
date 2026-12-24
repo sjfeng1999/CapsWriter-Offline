@@ -13,7 +13,7 @@ from typing import Optional, List
 from .schema import MsgType, StreamingMessage, DecodeResult, ASREngineConfig, TranscribeResult, ForcedAlignItem, ForcedAlignResult
 from .utils import normalize_language_name, validate_language
 from .encoder import QwenAudioEncoder
-from . import llama
+from . import llama, logger
 
 @dataclasses.dataclass
 class ASRS_Segment:
@@ -68,21 +68,20 @@ class QwenASREngine:
 
     def _build_prompt_embd(self, audio_embd: np.ndarray, prefix_text: str, context: Optional[str], language: Optional[str]):
         """构造用于 LLM 输入的 Embedding 序列 (区块化打包模式)"""
-        def tk(t): return self.model.tokenize(t)
+        tk = self.model.tokenize
+        separator = [self.ID_IM_END] + tk("\n") + [self.ID_IM_START]
+        prefix_tokens = (
+            [self.ID_IM_START] + tk(f"system\n{context or ''}") + separator
+            + tk("user\n") + [self.ID_AUDIO_START]
+        )
 
-        # 1. 区块 A: 音频之前的所有内容 (System + User Header)
-        prefix_str = f"system\n{context or 'You are a helpful assistant.'}"
-        prefix_tokens = [self.ID_IM_START] + tk(prefix_str) + [self.ID_IM_END] + \
-                        [self.ID_IM_START] + tk("user\n") + [self.ID_AUDIO_START]
-        
-        # 2. 区块 B: 音频之后的所有内容 (Instruction + Assistant Header + History)
-        suffix_head = f"assistant\n"
-        if language: suffix_head += f"language {language}"
-        
-        suffix_tokens = [self.ID_AUDIO_END] + [self.ID_IM_END] + \
-                        [self.ID_IM_START] + tk(suffix_head) + [self.ID_ASR_TEXT] + tk(prefix_text)
+        # 自动模式直接转写，先生成单一语言标签可能漏掉另一种语言的语音。
+        header = "assistant\n" + (f"language {language}" if language else "")
+        suffix_tokens = (
+            [self.ID_AUDIO_END] + separator + tk(header)
+            + [self.ID_ASR_TEXT] + tk(prefix_text)
+        )
 
-        # 3. 统计并拼接
         n_pre, n_aud, n_suf = len(prefix_tokens), audio_embd.shape[0], len(suffix_tokens)
         total_embd = np.zeros((n_pre + n_aud + n_suf, self.model.n_embd), dtype=np.float32)
         
@@ -116,7 +115,7 @@ class QwenASREngine:
         self.ctx.decode(batch)
         prefill_time = time.time() - t_pre_start
         
-        # 2. Generation Loop（使用新采样器和随机种子）
+        # 2. 解码
         t_gen_start = time.time()
         n_gen_tokens = 0
         display_queue = deque()
@@ -124,8 +123,7 @@ class QwenASREngine:
         stable_text_acc = ""
         text_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         
-        # 每次解码使用新的随机种子
-        seed = int(np.random.randint(0, 2**31 - 1))
+        seed = int(np.random.randint(0, 2**31 - 1)) if temperature > 0 else 0
         sampler = llama.LlamaSampler(temperature=temperature, seed=seed)
         last_sampled_token = sampler.sample(self.ctx.ptr)
         for _ in range(512): # Max new tokens per chunk
@@ -190,14 +188,13 @@ class QwenASREngine:
         streaming: bool = True, 
     ) -> DecodeResult:
         """带熔断加温重试的高层推理封装"""
-        for i in range(4):
+        for attempt in range(4):
             res = self._decode(full_embd, prefix_text, rollback_num, is_last_chunk, temperature, streaming=streaming)
             if not res.is_aborted:
-                break
+                return res
             temperature += 0.3
-            res.text += "====解码有误，强制熔断===="
-            print(f"\n\n[!] 触发重试 (Temp -> {temperature:.1f})\n")
-        return res 
+            logger.warning("Qwen 解码遇到重复序列，第 %d 次中止", attempt + 1)
+        return res
 
     def _print_stats(self, stats: dict, audio_duration: float, t_total: float):
         """打印转录过程的性能统计指标"""
