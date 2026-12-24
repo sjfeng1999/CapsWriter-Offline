@@ -23,17 +23,26 @@ from . import logger
 
 # 语义字符计数模式：匹配中文字、英文单词、数字
 # 中文字（含日韩等）各算 1 个语义单元，英文连续字母算 1 个，连续数字算 1 个
-_SEMANTIC_UNIT_RE = re.compile(
-    r'[一-鿿㐀-䶿豈-﫿]'
-    r'|[a-zA-Z]+'
-    r'|\d+'
-)
+_HAN = r'[一-鿿㐀-䶿豈-﫿]'
+_SEMANTIC_UNIT_RE = re.compile(_HAN + r'|[a-zA-Z]+|\d+')
 
 
 def count_semantic_units(text: str) -> int:
     """计算语义字符数：中文字=1，英文单词=1，数字=1"""
     return len(_SEMANTIC_UNIT_RE.findall(text))
 
+
+def add_final_period(text: str) -> str:
+    """为听写补句号，保留已有的句末标点、换行和空白。"""
+    body = text.rstrip(' \t')
+    if not body or body.endswith(('\n', '\r')) or not _SEMANTIC_UNIT_RE.search(body):
+        return text
+
+    stem = body.rstrip('，,').rstrip(' \t')
+    unquoted = stem.rstrip('”’」』》】）)]}"\'')
+    if unquoted[-1] not in '。.!！?？…；;：:、':
+        stem += '。' if re.search(_HAN, stem) else '.'
+    return stem + text[len(body):]
 
 
 class TextOutput:

@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from config_client import ClientConfig as Config
 from core.client.state import console
 from core.protocol import RecognitionMessage
 
-from core.client.output.text_output import TextOutput
+from core.client.output.text_output import TextOutput, add_final_period
 from core.tools.window_detector import get_active_window_info
 import keyboard
 from . import logger
@@ -31,6 +31,22 @@ if TYPE_CHECKING:
     from core.client.hotword.manager import HotwordManager
     from core.client.diary.diary_writer import DiaryWriter
 
+
+def _format_dictation(text: str, substitute: Optional[Callable[[str], str]] = None) -> str:
+    """先处理口述指令，再决定是否补句号。"""
+    if not getattr(Config, 'add_final_period', True):
+        text = TextOutput.strip_punc(text)
+        return substitute(text) if substitute else text
+
+    if substitute:
+        # 避免识别出的逗号、句号挡住以 $ 结尾的口述指令。
+        source = text if text.endswith('...') else text.rstrip('，。,.')
+        result = substitute(source)
+        if result.endswith(('，', ',')):
+            return result
+        if result != source:
+            text = result
+    return add_final_period(text)
 
 
 def _estimate_tokens(text: str) -> int:
@@ -218,12 +234,8 @@ class ResultProcessor:
                 text = correction.text
                 matched_hotwords = correction.matches
 
-        # 2. 去掉末尾符号
-        text = TextOutput.strip_punc(text)
-
-        # 3. 正则替换
-        if Config.hot_rule:
-            text = self.hotword.get_rule_corrector().substitute(text)
+        substitute = self.hotword.get_rule_corrector().substitute if Config.hot_rule else None
+        text = _format_dictation(text, substitute)
         hotword_elapsed = time.monotonic() - hotword_start
 
         # 保存最近一次识别结果
@@ -238,11 +250,11 @@ class ResultProcessor:
         console.print(f'    转录时延：{delay:.2f}s{hotword_label}')
 
         # 先显示原始识别结果
-        original_text_stripped = TextOutput.strip_punc(original_text)
-        console.print(f'    识别结果：[green]{original_text_stripped}')
+        original_text = _format_dictation(original_text)
+        console.print(f'    识别结果：[green]{original_text}')
 
         # 如果发生了热词替换，显示替换后的结果
-        if original_text_stripped != text:
+        if original_text != text:
             console.print(f'    热词替换：[cyan]{text}')
             logger.debug(f"热词替换后: {text[:50]}{'...' if len(text) > 50 else ''}")
 

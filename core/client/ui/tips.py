@@ -90,7 +90,7 @@ class TipsDisplay:
 
 1. 当前快捷键：`{shortcuts_display}`，可在 `config.py` 中修改。
 2. 如需在管理员权限运行的程序（如任务管理器、游戏）中输入，请**以管理员权限运行客户端**。
-3. 识别结果默认去除末尾逗句号。
+3. 听写自动补句号当前{"已开启" if getattr(Config, 'add_final_period', True) else "已关闭"}，可在 `config_client.py` 中修改 `add_final_period`。
 4. 启用录音归档时，检测到 `FFmpeg` 会保存为 `mp3`，否则保存为 `wav`。
         '''
 

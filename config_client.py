@@ -53,8 +53,11 @@ class ClientConfig:
     context = ''                # Qwen3-ASR 和 Fun-ASR-Nano 可选提示，日常听写留空即可
     language = 'auto'           # 识别语言：'auto', 'chinese', 'english', 'japanese' 等（各引擎支持范围不同）
 
+    add_final_period = True     # 麦克风听写自动补句号，保留已有的问号、感叹号等
+
+    # 关闭自动补句号后，听写按以下规则去除末尾标点
     trash_punc = '，。,.'       # 识别结果要消除的末尾标点
-    trash_punc_thresh = 8       # 识别结果的单词数量低于阈值时，强制去除末尾标点
+    trash_punc_thresh = 8       # 语义单元数不超过阈值时去除末尾标点
     trash_punc_apps = ['WeiXin.exe', ]   # 对于指定的应用，强制去除末尾标点
 
     traditional_convert = False     # 是否将识别结果转换为繁体中文

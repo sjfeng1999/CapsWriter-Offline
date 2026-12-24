@@ -10,6 +10,12 @@
 
 安装完毕后先运行 `start_server.exe`，再运行 `start_client.exe`。按住 CapsLock、F13 或鼠标侧键 X2 说话，松开上屏。F13 的按键事件会继续传给当前应用。日常运行可离线。缺少 VC++ 运行库或需要文件转录功能时，请参阅[上游环境说明](环境依赖安装说明.md)。
 
+## 听写句号
+
+`config_client.py` 的 `ClientConfig` 默认启用 `add_final_period = True`。松开快捷键后，中文和中英混合听写补 `。`，纯英文补 `.`。末尾的逗号会改为句号，已有的句号、问号、感叹号和省略号会保留。短句和微信同样生效。文件转录和助手生成的内容沿用各自的格式。
+
+升级时可保留原有的 `config_client.py`，缺少这个字段也默认开启。要恢复原来的短句及指定应用去标点规则，在 `ClientConfig` 中设 `add_final_period = False` 并重启客户端。
+
 ## 下载慢或中断
 
 两份 GGUF 权重优先使用 ModelScope，也支持 Hugging Face 和 GitHub 分卷。编码器优先使用本仓库 GitHub Release，失败时尝试从上游 ZIP 按范围取出需要的文件。最多四路并发。缓存保存在模型目录内的 `.partial` 文件夹，重复执行即可续传。每卷和最终文件都校验 SHA-256。安装全套模型约 7.08 GB，首次安装建议预留 13 GB 空间。
