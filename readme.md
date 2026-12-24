@@ -1,5 +1,7 @@
 # CapsWriter-Offline
 
+> 这是以中文听写为先的本地定制版。请先看[使用说明与普通话评测](docs/中文优先听写.md)。下文为上游项目说明，示例替换和 LLM 角色的默认状态有差异。
+
 ![demo](assets/demo.png)
 
 > **按住 CapsLock 说话，松开就上屏。就这么简单。**
