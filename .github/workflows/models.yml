@@ -1,0 +1,32 @@
+name: Publish Q8 model files
+on:
+  push:
+    tags: [models-q8-v1]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: publish-models-q8-v1
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      TAG: models-q8-v1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Prepare and verify the public model files
+        run: python3 tools/prepare_models.py "$RUNNER_TEMP/model-assets"
+      - name: Publish verified parts as a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --title '中文听写与卡壳校正模型 · Q8_0' --notes-file models/README.md
+          fi
+          test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = true
+          gh release upload "$TAG" "$RUNNER_TEMP"/model-assets/* --clobber
+          gh release edit "$TAG" --draft=false --latest=false
