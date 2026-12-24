@@ -1,4 +1,4 @@
-"""整句校正的分数、录音复核及兼容边界。"""
+"""统一听写整理器的草稿校验解码、输出契约护栏及管线集成边界。"""
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,39 +12,95 @@ from core.server.engines.qwen_asr_gguf.hotwords import HotwordIndex, confirm_edi
 from core.server.schema import Task
 from core.server.worker.disfluency import DictationCorrector
 from core.server.worker.pipeline import TaskPipeline
-from core.server.worker.semantic import SemanticReview, _homophone, _term_span
+from core.server.worker.semantic import DictationEditor, apply_guards
+
+
+def _make_stub_editor(vocab_size=20, eos=0):
+    editor = DictationEditor.__new__(DictationEditor)
+    editor.prefix = [10, 11]
+    editor.suffix = [12]
+    editor._open_tag = [13]
+    editor._close_tag = [14]
+    editor.prefix_cached = True
+    editor.model = Mock(eos_token=eos)
+    editor.context = Mock()
+    editor.context.keep_prefix.return_value = True
+    editor._restore = Mock()
+    return editor, vocab_size
+
+
+def _one_hot(token, vocab_size=20):
+    arr = np.zeros(vocab_size, dtype=np.float32)
+    arr[token] = 5.0
+    return arr
 
 
 class SemanticTest(TestCase):
-    def test_batched_scores_and_cleanup(self):
-        judge = SemanticReview.__new__(SemanticReview)
-        judge.prefix, judge.suffix = [8], [9, 10]
-        judge.prefix_cached = True
-        judge.model = Mock()
-        judge.model.tokenize.return_value = [1, 2, 3]
-        judge.model.detokenize.return_value = "发到我的"
-        judge.model.token_to_piece.return_value = "邮箱"
-        judge.context = Mock()
-        judge._decode = Mock(return_value=True)
-        judge._logits = Mock(side_effect=[np.array([0, 1, 0, 0, 3]),
-                                          np.array([0, 0, 1, 0, 9]),
-                                          np.array([0, 0, 0, 2, 0])])
-        with patch("core.server.worker.semantic._MAX_OUTPUTS", 2):
-            self.assertEqual(judge.suggest("发到我的油箱。", False), [(4, 6, "邮箱")])
-        self.assertEqual([c.args for c in judge._decode.call_args_list], [([1, 2, 3, 9, 10, 1], 2), ([2], 1)])
-        judge.context.keep_prefix.assert_called_once_with(1)
+    def test_draft_verify_accepts_unchanged_text_in_single_pass(self):
+        editor, vocab = _make_stub_editor()
+        editor.model.tokenize.return_value = [1, 2, 3]
+        editor.model.detokenize.return_value = "二次矫正"
+        editor._decode = Mock(return_value=True)
+        # 预测依次命中 draft [1, 2, 3] 并以 EOS (0) 结束
+        editor._logits = Mock(side_effect=[_one_hot(t, vocab) for t in (1, 2, 3, 0)])
 
-    def test_homophones_only(self):
-        self.assertTrue(_homophone("修改配制文件", 2, "配置"))
-        self.assertFalse(_homophone("修改配制文件", 2, "删除"))
-        self.assertFalse(_homophone("用他的", 1, "她"))
-        self.assertFalse(_homophone("请查看文件", 1, "查找"))
+        self.assertEqual(editor.edit("二次矫正"), "二次矫正")
+        editor._decode.assert_called_once_with([13, 1, 2, 3, 14, 12, 1, 2, 3], 4)
+        editor.context.keep_prefix.assert_not_called()
+        editor._restore.assert_called_once()
 
-    def test_term_needs_an_anchor_and_a_word_boundary(self):
-        self.assertEqual(_term_span("我用酷达编程", 2, "CUDA编程"), (2, 4, "CUDA"))
-        self.assertEqual(_term_span("显卡支持酷的加速", 4, "CUDA的加速"), (4, 6, "CUDA"))
-        self.assertIsNone(_term_span("这个很酷的功能", 3, "CUDA加速"))
-        self.assertIsNone(_term_span("切换到my_code分支", 6, "CUDA分支"))
+    def test_draft_verify_rewinds_on_mismatch_and_resyncs_tail(self):
+        editor, vocab = _make_stub_editor()
+        # 原文 tokens: [1, 2, 3, 4, 5]，模型在位置 1 将 2 改为 9，随后重对齐到 [3, 4, 5]
+        editor.model.tokenize.return_value = [1, 2, 3, 4, 5]
+        editor.model.detokenize.side_effect = lambda toks: ",".join(map(str, toks))
+        editor._decode = Mock(return_value=True)
+        editor._logits = Mock(side_effect=[
+            # Pass 1: 位置 0 命中 1，位置 1 预测 9 (!= 2)
+            _one_hot(1, vocab), _one_hot(9, vocab),
+            # Step on pending=9 -> 预测 3 (与原句位置 2 对齐)
+            _one_hot(3, vocab),
+            # Resync draft [4, 5] with prefix [3] -> 命中 4, 5, EOS
+            _one_hot(4, vocab), _one_hot(5, vocab), _one_hot(0, vocab),
+        ])
+
+        self.assertEqual(editor.edit("1,2,3,4,5"), "1,9,3,4,5")
+        # prefix(2) + user+suffix(8) + accepted(1) = 11
+        editor.context.keep_prefix.assert_called_once_with(11)
+        self.assertEqual(
+            [c.args for c in editor._decode.call_args_list],
+            [
+                ([13, 1, 2, 3, 4, 5, 14, 12, 1, 2, 3, 4, 5], 6),
+                ([9], 1),
+                ([3, 4, 5], 3),
+            ],
+        )
+
+    def test_guards_block_answering_and_protect_quotes_and_clauses(self):
+        # 把问句当问答回复时回退原文
+        self.assertEqual(apply_guards("为什么天空是蓝色的？", "因为光的瑞利散射。"), "为什么天空是蓝色的？")
+        self.assertEqual(apply_guards("一加一等于几？", "等于2。"), "一加一等于几？")
+        self.assertEqual(apply_guards("写个脚本", "好的，以下是脚本：\nprint(1)"), "写个脚本")
+        # 引号与代码片段原样保护，且不误删长非重复子句
+        self.assertEqual(
+            apply_guards("“我我想看看”和 `x++` 不要改动。", "“我想看看”和 `x++`"),
+            "“我我想看看”和 `x++` 不要改动。",
+        )
+        # 正常短口吃重复删除与纯数字改写均放行
+        self.assertEqual(apply_guards("我我想看看。", "我想看看。"), "我想看看。")
+        self.assertEqual(apply_guards("百分之三十五", "35%"), "35%")
+        self.assertEqual(apply_guards("帮我写拍森", "帮我写Python"), "帮我写Python")
+
+    def test_guards_confirm_english_terms_but_not_numeral_formats(self):
+        confirm = Mock(side_effect=lambda text, s, e, word: word == "Python")
+        out = apply_guards(
+            "用拍森和酷达测了三次，成功率百分之三十五。",
+            "用Python和CUDA测了3次，成功率35%。",
+            confirm=confirm,
+        )
+        # Python 通过复核，CUDA 被拒回退为 酷达，数字改写不走 confirm
+        self.assertEqual(out, "用Python和酷达测了3次，成功率35%。")
+        self.assertEqual([c.args[3] for c in confirm.call_args_list], ["Python", "CUDA"])
 
     def test_hotword_exclusion_and_audio_agreement(self):
         with TemporaryDirectory() as folder:
@@ -61,43 +117,40 @@ class SemanticTest(TestCase):
             review.return_value = "使用 CUDA 编程。"
             self.assertFalse(confirm("不使用酷达编程。", 3, 5, "CUDA", "不使用酷达编程。"))
 
-    def test_protected_spans_and_missing_audio(self):
-        c = DictationCorrector(Path("unused"), False, semantics=True, repetitions=False)
-        c._judge = Mock()
-        c._semantic = Mock()
-        text = "“油箱”不一酷达"
-        c._semantic.suggest.return_value = [(6, 8, "CUDA"), (5, 6, "衣"), (4, 5, "布"), (1, 3, "邮箱")]
-        self.assertEqual(c.correct(text), text)
-
-    def test_semantic_failure_keeps_repetition_judge_and_weights(self):
-        c = DictationCorrector(Path("unused"), False, semantics=True)
-        with patch.object(Path, "is_file", return_value=True), patch("core.server.worker.disfluency.console"), \
-                patch("core.server.worker.disfluency._QwenJudge") as load, \
-                patch("core.server.worker.disfluency.SemanticReview") as semantic:
-            semantic.return_value.suggest.side_effect = RuntimeError("decode")
-            with self.assertLogs("server", level="WARNING"):
-                self.assertEqual(c.correct("我我需要检查"), "我需要检查")
-            semantic.assert_called_once_with(load.return_value.model)
-            load.assert_called_once()
-
-    def test_upgrade_corrects_only_final_microphone_text(self):
+    def test_pipeline_skips_regex_itn_only_when_model_handled_numbers(self):
         recognizer = Mock(capabilities=[])
         stream = recognizer.create_stream.return_value
-        stream.result = SimpleNamespace(text="我需要修改", tokens=[], timestamps=[])
-        config = SimpleNamespace(model_type="qwen_asr", correct_repetitions=True, gpu_boost_enabled=False)
+        stream.result = SimpleNamespace(text="当前是二次矫正，用Python测试。", tokens=[], timestamps=[])
+        config = SimpleNamespace(
+            model_type="qwen_asr",
+            correct_repetitions=True,
+            correct_semantics=True,
+            format_num=True,
+            format_spell=True,
+            gpu_boost_enabled=False,
+        )
         with patch("core.server.worker.pipeline.Config", config), \
+                patch("core.server.formatter.text_formatter.Config", config), \
                 patch("core.server.worker.pipeline.console"), \
                 patch("core.server.worker.pipeline.DictationCorrector") as load:
+            corrector = load.return_value
+            corrector.correct.return_value = "当前是二次矫正，用Python测试。"
+            corrector.last_handled_numbers = True
+
             pipeline = TaskPipeline(recognizer)
-            self.assertTrue(load.call_args.kwargs["semantics"])
-            task = Task("mic", np.ones(1600, dtype=np.float32).tobytes(), 0, 0, "a", "ws", False, 0, 0)
-            pipeline.process(task)
-            task.is_final = True
-            stream.result.text = "配制文件。"
-            load.return_value.correct.return_value = "我需要修改配置文件。"
-            self.assertEqual(pipeline.process(task).text, "我需要修改配置文件。")
-            task.type, task.task_id = "file", "b"
-            pipeline.process(task)
-            load.return_value.correct.assert_called_once_with("我需要修改配制文件。", stream.confirm_edit)
-            config.correct_repetitions = False
-            self.assertIsNone(TaskPipeline(recognizer).corrector)
+            task = Task("mic", np.ones(1600, dtype=np.float32).tobytes(), 0, 0, "a", "ws", True, 0, 0)
+            out = pipeline.process(task)
+            # 模型接管数字后保留「二次矫正」，同时仍保留中英空格调整
+            self.assertEqual(out.text, "当前是二次矫正，用 Python 测试。")
+            corrector.correct.assert_called_once_with("当前是二次矫正，用Python测试。", stream.confirm_edit)
+
+            # 文件转写任务仍走规则 ITN 回退
+            task_file = Task("file", np.ones(1600, dtype=np.float32).tobytes(), 0, 0, "b", "ws", True, 0, 0)
+            out_file = pipeline.process(task_file)
+            self.assertIn("2次矫正", out_file.text)
+
+            # 校正模型未生效时麦克风任务也回退规则 ITN
+            corrector.last_handled_numbers = False
+            task_fallback = Task("mic", np.ones(1600, dtype=np.float32).tobytes(), 0, 0, "c", "ws", True, 0, 0)
+            out_fallback = pipeline.process(task_fallback)
+            self.assertIn("2次矫正", out_fallback.text)

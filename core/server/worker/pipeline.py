@@ -46,15 +46,18 @@ class TaskPipeline:
         if Config.model_type.lower() == "qwen_asr":
             repetitions = getattr(Config, "correct_repetitions", False)
             semantics = getattr(Config, "correct_semantics", repetitions)
+            format_numbers = getattr(Config, "format_num", True)
             if repetitions or semantics:
                 self.corrector = DictationCorrector(
-                    ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu,
-                    semantics=semantics, repetitions=repetitions,
+                    ModelPaths.correction_model,
+                    Qwen3ASRGGUFArgs.llm_use_gpu,
+                    semantics=semantics,
+                    repetitions=repetitions,
+                    format_numbers=format_numbers,
                 )
-                console.print(f"整句语义校正  {'开启' if semantics else '关闭'}")
                 self.corrector.prepare(getattr(Config, "preload_correction_model", "auto"))
             else:
-                console.print("口语校正    已关闭")
+                console.print("听写校正    已关闭")
 
     def _process_simple_merge(self, result: Result, stream_result_text: str) -> None:
         """ 处理简单文本拼接（主要输出，用于语音输入） """
@@ -156,7 +159,11 @@ class TaskPipeline:
             if task.type == "mic" and self.corrector is not None:
                 result.text = self.corrector.correct(result.text, getattr(stream, "confirm_edit", None))
                 result.time_complete = time.time()
-            result.text = self.formatter.format(result.text)
+            skip_regex_num = (
+                task.type == "mic"
+                and getattr(self.corrector, "last_handled_numbers", False) is True
+            )
+            result.text = self.formatter.format(result.text, format_num=(False if skip_regex_num else None))
             result.text_accu = self.formatter.format(result.text_accu)
             console.print(f'  片段拼接：[purple]{raw_text}', soft_wrap=True)
             console.print(f'  格式化后：[green]{result.text}\n', soft_wrap=True)

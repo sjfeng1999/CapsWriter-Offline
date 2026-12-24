@@ -26,17 +26,18 @@ class TextFormatter:
         """
         self.punc_model = punc_model
 
-    def format(self, text: str) -> str:
+    def format(self, text: str, *, format_num: bool | None = None) -> str:
         """
         对输入文本应用一组格式化规则
 
         流程：
         1. 自动补全标点符号 (punc_model.punctuate)
-        2. 处理 ITN (中文数字转阿拉伯数字)
+        2. 处理 ITN (中文数字转阿拉伯数字；已由大模型按上下文处理时跳过)
         3. 调整中英文/数字间的空格 (adjust_space)
         
         Args:
             text: 原始待处理文本
+            format_num: 显式覆盖规则 ITN 开关；None 时沿用 Config.format_num
 
         Returns:
             处理完成的格式化文本
@@ -52,8 +53,9 @@ class TextFormatter:
             except Exception as e:
                 logger.warning(f"标点补全失败: {e}")
 
-        # 2. 中文数字转阿拉伯数字
-        if Config.format_num:
+        # 2. 中文数字转阿拉伯数字（未经过大模型上下文处理时的规则回退）
+        apply_num = Config.format_num if format_num is None else format_num
+        if apply_num:
             try:
                 text = chinese_to_num(text)
             except Exception as e:

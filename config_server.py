@@ -15,11 +15,11 @@ class ServerConfig:
 
     # 语音模型选择：'qwen_asr', 'fun_asr_nano', 'sensevoice', 'paraformer'
     model_type = 'qwen_asr'
-    correct_semantics = True  # 最终麦克风听写的整句同音纠错及智能热词复核
-    correct_repetitions = True  # 麦克风口语重复校正，缺少本地权重时自动跳过
-    preload_correction_model = 'auto'  # 8840U 内存充足时预加载。True 总是预加载，False 按需加载
+    correct_semantics = True  # 启用本地大模型做上下文数字规范、同音错字与英文术语纠错
+    correct_repetitions = True  # 启用本地大模型消除口语卡壳重复，缺少本地权重时自动跳过
+    preload_correction_model = 'auto'  # Windows 8840U / macOS Apple Silicon 内存充足时预加载。True 总是预加载，False 按需加载
 
-    format_num = True       # 输出时是否将中文数字转为阿拉伯数字
+    format_num = True       # 数字规范化：启用本地校正模型时由模型按上下文决定汉字/阿拉伯数字，否则回退规则 ITN
     format_spell = True     # 输出时是否调整中英之间的空格
 
     enable_tray = True        # 是否启用托盘图标功能
