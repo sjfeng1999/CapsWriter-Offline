@@ -15,6 +15,7 @@ class ServerConfig:
 
     # 语音模型选择：'qwen_asr', 'fun_asr_nano', 'sensevoice', 'paraformer'
     model_type = 'qwen_asr'
+    correct_repetitions = True  # 麦克风口语重复校正，缺少本地权重时自动跳过
 
     format_num = True       # 输出时是否将中文数字转为阿拉伯数字
     format_spell = True     # 输出时是否调整中英之间的空格
@@ -41,7 +42,7 @@ class ServerConfig:
 
 class ModelDownloadLinks:
     """模型下载链接配置"""
-    # 统一导向 GitHub Release 模型页面
+    qwen_page = "https://github.com/sjfeng1999/CapsWriter-Offline/releases/tag/models-q8-v1"
     models_page = "https://github.com/HaujetZhao/CapsWriter-Offline/releases/tag/models"
 
 
@@ -79,6 +80,8 @@ class ModelPaths:
     qwen3_asr_gguf_encoder_frontend = qwen3_asr_gguf_dir / 'qwen3_asr_encoder_frontend.onnx'
     qwen3_asr_gguf_encoder_backend = qwen3_asr_gguf_dir / 'qwen3_asr_encoder_backend.onnx'
     qwen3_asr_gguf_llm_decode = qwen3_asr_gguf_dir / 'qwen3_asr_llm.gguf'
+
+    correction_model = model_dir / 'Qwen3-4B-Instruct-2507' / 'Qwen3-4B-Instruct-2507-Q8_0.gguf'
 
     # Force-Aligner 模型路径
     force_aligner_gguf_dir = model_dir / 'Qwen3-ForcedAligner' / 'Qwen3-ForcedAligner-0.6B'

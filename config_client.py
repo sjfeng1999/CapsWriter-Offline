@@ -54,7 +54,7 @@ class ClientConfig:
     traditional_locale = 'zh-hant'  # 繁体地区：'zh-hant'（标准繁体）, 'zh-tw'（台湾繁体）, 'zh-hk'（香港繁体）
 
     hot = True                  # 热词总开关
-    # smart_hotwords = True      # 取消注释后，Qwen3-ASR 用本段录音复核候选热词
+    smart_hotwords = True        # Qwen3-ASR 用本段录音复核候选热词
     hot_thresh = 0.85           # 智能模式的候选阈值，传统模式的替换阈值
     hot_similar = 0.6           # RAG 相似热词阈值（低阈值，用于 LLM 上下文）
     hot_rule = False            # 启用前请先检查 hot-rule.txt 中的示例替换规则

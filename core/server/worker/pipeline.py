@@ -12,7 +12,8 @@ import time
 from core.server.state import WorkerState, console
 from core.server.schema import Task, Result
 from core.server.formatter import TextFormatter
-from config_server import ServerConfig as Config
+from config_server import ServerConfig as Config, ModelPaths, Qwen3ASRGGUFArgs
+from .disfluency import RepetitionCorrector
 from core.tools.token_sync import sync_tokens_from_text
 from core.server.engines.base import EngineCapabilities
 from .audio import process_audio_task
@@ -41,6 +42,9 @@ class TaskPipeline:
         self.aligner = aligner
         self.formatter = TextFormatter(punc_model)
         self.state = state or WorkerState()
+        self.corrector = None
+        if Config.model_type.lower() == "qwen_asr" and getattr(Config, "correct_repetitions", False):
+            self.corrector = RepetitionCorrector(ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu)
 
     def _process_simple_merge(self, result: Result, stream_result_text: str) -> None:
         """ 处理简单文本拼接（主要输出，用于语音输入） """
@@ -139,6 +143,9 @@ class TaskPipeline:
 
             # 任务结束清理与最终格式化
             raw_text = result.text
+            if task.type == "mic" and self.corrector is not None:
+                result.text = self.corrector.correct(result.text)
+                result.time_complete = time.time()
             result.text = self.formatter.format(result.text)
             result.text_accu = self.formatter.format(result.text_accu)
             console.print(f'  片段拼接：[purple]{raw_text}', soft_wrap=True)
