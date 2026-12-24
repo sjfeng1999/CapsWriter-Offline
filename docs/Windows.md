@@ -8,7 +8,7 @@
 - **从 Git 安装**　克隆 [sjfeng1999/CapsWriter-Offline](https://github.com/sjfeng1999/CapsWriter-Offline) 后，在仓库根目录双击 `setup-windows.cmd`。它会校验官方 20260914 运行包，只提取两个启动程序、内部依赖和 llama.cpp 库，随后安装模型。需要 Windows 自带的 curl、tar 和 PowerShell。
 - **已有增强版**　退出旧客户端和服务端，将旧的 `models` 目录复制到新程序目录。若原本可以正常听写，只需运行 `download-models.cmd correction`。旧版 Q5_K 和新版 Q8_0 的解码器同名，安装器保留原文件。若要切换到 Q8_0，请先备份并移走旧的 `qwen3_asr_llm.gguf`，再运行 `download-models.cmd asr`。
 
-安装完毕后先运行 `start_server.exe`，再运行 `start_client.exe`。按住 CapsLock 说话，松开上屏。日常运行可离线。缺少 VC++ 运行库或需要文件转录功能时，请参阅[上游环境说明](环境依赖安装说明.md)。
+安装完毕后先运行 `start_server.exe`，再运行 `start_client.exe`。按住 CapsLock、F13 或鼠标侧键 X2 说话，松开上屏。F13 的按键事件会继续传给当前应用。日常运行可离线。缺少 VC++ 运行库或需要文件转录功能时，请参阅[上游环境说明](环境依赖安装说明.md)。
 
 ## 下载慢或中断
 
@@ -31,13 +31,13 @@ download-models.cmd asr --source github
 
 ## 智能热词与口语重复
 
-- [智能热词](热词功能如何使用.md) 默认启用。把专业词语和别名写到服务端的 `hot.txt`，如 `Claude Code | Cloud Code`。Qwen 只对命中候选的位置做第二次解码，复用音频特征。空词表也可以正常听写。
+- [智能热词](热词功能如何使用.md) 默认启用。服务端的 `hot.txt` 已预置编译器、硬件和开发常用词，可以继续添加词语与别名。Qwen 只对命中候选的位置做第二次解码，复用音频特征。空词表也可以正常听写。
 - **口语重复**只处理 Qwen 麦克风的最终结果。程序先查找连续重复或逗号隔开的 1 至 4 字中文片段，排除引号内文本、数字、部分易混叠词和否定词。遇到超过四处候选时整句保留。首次需要判断时才加载 4B 指令模型。
 - 程序对比原句与少一次重复的写法，按模型在两种写法分歧处的分数作出保守选择。只能在候选处删除一次，无法添加或改写其他词。例子包括将“我我想看看”改为“我想看看”，保留“我想想再说”。模型看的是本次文字，无法听出实际停顿或强调，可能漏掉卡壳或误删。
 - 文件转录保留口语重复。需要逐字记录或显存紧张时，将 `config_server.py` 中的 `correct_repetitions` 设为 `False`。缺少校正权重时自动跳过，补装后请重启服务端。
 - 默认使用 Vulkan 加速两个 GGUF 模型，ONNX 编码器默认运行在 CPU。若驱动不兼容，将 `Qwen3ASRGGUFArgs.llm_use_gpu` 设为 `False` 后重启。模型加载后会常驻，首次触发会多花一些时间。权重文件大小不能代替显存峰值实测。
 
-客户端默认保存本地录音和日记，`save_audio = False` 可关闭。日志可能包含识别文字。仅在本机使用时，可以把服务端的 `ServerConfig.addr` 改为 `127.0.0.1`。云端 LLM 角色默认关闭。
+客户端默认关闭麦克风录音和听写日记归档。在 `config_client.py` 中设 `save_audio = True` 可开启。日志可能包含识别文字。仅在本机使用时，可以把服务端的 `ServerConfig.addr` 改为 `127.0.0.1`。云端 LLM 角色默认关闭。
 
 ## 小样本验证
 

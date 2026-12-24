@@ -24,6 +24,13 @@ class ClientConfig:
             'enabled': True         # 启用此快捷键
         },
         {
+            'key': 'f13',
+            'type': 'keyboard',
+            'suppress': False,
+            'hold_mode': True,
+            'enabled': True
+        },
+        {
             'key': 'x2',
             'type': 'mouse',
             'suppress': True,
@@ -40,7 +47,7 @@ class ClientConfig:
 
     enter_apps   = [('happ.exe', 0.5), ('hexin.exe', 0.5)]  # (应用名, 延迟秒数) 输出完成后自动回车，如同花顺，输入股票名后，需要回车才能切换
 
-    save_audio = True           # 是否保存录音文件
+    save_audio = False          # 是否保存麦克风录音和听写日记
     audio_name_len = 20         # 将录音识别结果的前多少个字存储到录音文件名中，建议不要超过200
     
     context = ''                # Qwen3-ASR 和 Fun-ASR-Nano 可选提示，日常听写留空即可

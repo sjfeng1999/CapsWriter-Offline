@@ -82,7 +82,7 @@ class TipsDisplay:
 2. **热词系统** 支持在 `hot.txt` 添加中英文词条，Qwen3-ASR 可开启录音复核。
 3. **正则替换**：支持 `hot-rule.txt` 强制替换规则。
 4. **LLM 助手**：支持调用大语言模型，用于润色、翻译、代码助手等角色，可配置读取选中文字。
-5. **日记归档**：自动归档每日语音记录及其识别结果。
+5. **录音和听写日记归档** 当前{"已开启" if Config.save_audio else "已关闭"}，可在 `config_client.py` 中修改 `save_audio`。
 6. **托盘管理**：右键托盘图标可快速切换模型、修改配置、查看日志或隐藏黑窗口。
 
 
@@ -91,7 +91,7 @@ class TipsDisplay:
 1. 当前快捷键：`{shortcuts_display}`，可在 `config.py` 中修改。
 2. 如需在管理员权限运行的程序（如任务管理器、游戏）中输入，请**以管理员权限运行客户端**。
 3. 识别结果默认去除末尾逗句号。
-4. 录音保存功能：若检测到 `FFmpeg`，会以 `mp3` 压缩保存；否则保存为 `wav` 。
+4. 启用录音归档时，检测到 `FFmpeg` 会保存为 `mp3`，否则保存为 `wav`。
         '''
 
         console.print(Markdown(markdown), highlight=True)
