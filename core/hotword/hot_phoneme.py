@@ -211,90 +211,45 @@ class PhonemeCorrector:
                 return True
         return False
 
-    def _resolve_and_replace(self, text: str, matches: List[MatchResult], window: int) -> Tuple[str, List[Tuple[str, float]], List[Tuple[str, float]]]:
-        """冲突去重与文本替换"""
-        # 分数优先 > 长度优先
-        matches.sort(key=lambda x: (x.score, x.end - x.start), reverse=True)
-        
-        final_matches = []
-        all_matched_info = []
-        occupied_ranges = []
-
+    def _search(self, text: str, window: int, alternatives: bool):
+        if not text or not self.hotwords:
+            return [], []
+        phonemes = get_phoneme_info(text)
+        if not phonemes:
+            return [], []
+        hits = self.fast_rag.search(phonemes, top_k=0)
+        matches, similars = self._find_matches(text, hits, [p.info for p in phonemes])
         tokens = self._tokenize_semantic_words(text)
-
-        seen_hw_score = set()
+        matches.sort(key=lambda m: (m.score, m.end - m.start), reverse=True)
+        selected = []
         for m in matches:
-            if (m.hotword, m.score) not in seen_hw_score:
-                all_matched_info.append((m.hotword, m.score))
-                seen_hw_score.add((m.hotword, m.score))
-
-            if m.score < self.threshold: continue
-            
-            # 黑名单检测
             if self._is_blacklisted(text, m, tokens, window):
-                logger.debug(f"匹配 '{text[m.start:m.end]}' -> '{m.hotword}' 触发黑名单拦截，跳过替换")
                 continue
+            overlaps = [other for other in selected if m.start < other.end and other.start < m.end]
+            if not overlaps or (alternatives and m[:2] == overlaps[0][:2]
+                                and all(m.hotword != other.hotword for other in overlaps)):
+                selected.append(m)
+        return selected, similars
 
-            is_overlap = False
-            for r_start, r_end in occupied_ranges:
-                if not (m.end <= r_start or m.start >= r_end):
-                    is_overlap = True
-                    break
-            
-            if not is_overlap:
-                # 检查是否真的有变化（避免原地替换）
-                if text[m.start : m.end] != m.hotword:
-                    final_matches.append(m)
-                occupied_ranges.append((m.start, m.end))
-
-        # 执行替换
-        final_matches.sort(key=lambda x: x.start, reverse=True)
-        result_list = list(text)
-        for m in final_matches:
-            result_list[m.start : m.end] = list(m.hotword)
-            
-        return "".join(result_list), [(text[m.start:m.end], m.hotword, m.score) for m in final_matches], all_matched_info
+    def candidates(self, text: str, limit: int = 8) -> List[MatchResult]:
+        """提供原句位置和候选写法，保留同一位置的同音候选。"""
+        with self._lock:
+            matches, _ = self._search(text, 5, alternatives=True)
+        exact = {m[:2] for m in matches if text[m.start:m.end] == m.hotword}
+        return [m for m in matches if m[:2] not in exact][:limit]
 
     def correct(self, text: str, k: int = 10, blacklist_window: int = 5) -> CorrectionResult:
-        """
-        执行纠错替换
-
-        Args:
-            text: 输入文本
-            k: 返回上下文相关的前 k 个热词
-            blacklist_window: 邻近黑名单窗口大小
-        """
-        if not text or not self.hotwords:
-            return CorrectionResult(text=text, matches=[], similars=[])
-
-        window = blacklist_window
-
-        # 1. 提取带位置信息的音素序列
-        input_phonemes = get_phoneme_info(text)
-        if not input_phonemes:
-            return CorrectionResult(text=text, matches=[], similars=[])
-
-        # 2. 检索与匹配
+        """按匹配分数和长度优先级执行传统强制替换。"""
         with self._lock:
-            # 粗筛
-            fast_results = self.fast_rag.search(input_phonemes, top_k=0)
-
-            # 预处理输入 (转换为全能七元组：值, 语言, 字始, 字终, 是调, 始位, 终位)
-            try:
-                input_processed = [p.info for p in input_phonemes]
-            except Exception as e:
-                logger.error(f"[ERROR] Failed to build input_processed: {e}")
-                logger.error(f"[ERROR] input_phonemes details: {[(type(p), p) for p in input_phonemes[:5]]}")
-                raise
-
-            # 精筛
-            matches, similars = self._find_matches(text, fast_results, input_processed)
-
-        # 3. 冲突解决与替换
-        new_text, final_hw_info, all_hw_info = self._resolve_and_replace(text, matches, window)
-        
-        # similars 已经是 [(origin, hw, score), ...] 的元组列表
-        return CorrectionResult(text=new_text, matches=final_hw_info, similars=similars[:k])
+            selected, similars = self._search(text, blacklist_window, alternatives=False)
+        result = list(text)
+        changed = []
+        for m in sorted(selected, key=lambda m: m.start, reverse=True):
+            origin = text[m.start:m.end]
+            if origin != m.hotword:
+                result[m.start:m.end] = list(m.hotword)
+                changed.append((origin, m.hotword, m.score))
+        return CorrectionResult("".join(result), changed, similars[:k])
 
 
 if __name__ == "__main__":

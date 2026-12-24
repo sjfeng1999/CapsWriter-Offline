@@ -9,6 +9,7 @@ rich
 websockets
 watchdog
 pypinyin
+rapidfuzz
 
 # tray and image
 pystray

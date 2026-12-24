@@ -42,6 +42,7 @@ class Task:
     language: str = 'auto'
     samplerate: int = 16000
     command: str = ''           # 特殊命令，如 'gpu_boost' / 'gpu_unboost'
+    hotword_threshold: Optional[float] = None
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Result:
     timestamps: List[float] = field(default_factory=list)
     
     is_final: bool = False
+    hotwords_reviewed: bool = False
 
 @dataclass
 class RecognitionSession:

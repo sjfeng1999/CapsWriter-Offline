@@ -13,6 +13,7 @@ class EngineCapabilities(Enum):
     TIMESTAMPS = auto()     # 自带时间戳
     STREAMING = auto()      # 支持真实流式推理
     HOTWORDS = auto()       # 支持动态热词
+    SMART_HOTWORDS = auto()    # 支持使用录音复核候选词
 
 
 @dataclass

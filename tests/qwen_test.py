@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from core.hotword.hot_phoneme import MatchResult
+
 import numpy as np
 
 with patch.dict(sys.modules, {"core.server.engines.llama": MagicMock()}):
@@ -13,7 +15,7 @@ with patch.dict(sys.modules, {"core.server.engines.llama": MagicMock()}):
 class QwenTest(unittest.TestCase):
     def setUp(self):
         self.engine = QwenASREngine.__new__(QwenASREngine)
-        self.engine.config = SimpleNamespace(chunk_size=80)
+        self.engine.config = SimpleNamespace(chunk_size=80, n_ctx=2048)
         core = self.engine.engine = QwenInternalEngine.__new__(QwenInternalEngine)
         core.model = SimpleNamespace(tokenize=lambda text: list(text.encode()), n_embd=1)
         core.embedding_table = np.arange(256, dtype=np.float32)[:, None]
@@ -22,7 +24,7 @@ class QwenTest(unittest.TestCase):
         core.ID_ASR_TEXT = ord('|')
         core.encoder = MagicMock()
         core.encoder.encode.return_value = (np.array([[ord('@')]]), 0)
-        core._safe_decode = MagicMock(return_value=SimpleNamespace(text='OK'))
+        core._safe_decode = MagicMock(return_value=SimpleNamespace(text="OK", stable_tokens=[1], is_aborted=False))
 
     def transcribe(self, **kwargs):
         stream = self.engine.create_stream()
@@ -50,3 +52,31 @@ class QwenTest(unittest.TestCase):
         self.assertEqual(result.text, "原文")
         self.assertEqual(engine._decode.call_count, 4)
         self.assertEqual(engine._decode.call_args_list[1].args[4], 0.3)
+
+    def test_review_reuses_audio_and_preserves_explicit_hints(self):
+        core = self.engine.engine
+        self.engine._hotwords = MagicMock()
+        self.engine._hotwords.candidates.return_value = [MatchResult(0, 3, 1, "辛特拉")]
+        core._safe_decode.return_value.text = "新特拉"
+        core._decode = MagicMock(return_value=SimpleNamespace(text="辛特拉", is_aborted=False))
+        stream = self.engine.create_stream()
+        stream.accept_waveform(16000, np.zeros(16000))
+        self.engine.decode_stream(stream, context="地名", language="chinese", hotword_threshold=.85)
+        self.assertEqual(stream.result.text, "辛特拉")
+        core.encoder.encode.assert_called_once()
+        core._decode.assert_called_once()
+        prompt = core._decode.call_args.args[0].astype(np.uint8).tobytes().decode()
+        self.assertEqual(prompt, "[system\n地名\n辛特拉]\n[user\n<@>]\n[assistant\nlanguage Chinese|")
+
+    def test_no_candidates_or_aborted_review_keeps_first_result(self):
+        core = self.engine.engine
+        self.engine._hotwords = MagicMock()
+        self.engine._hotwords.candidates.side_effect = [[], [MatchResult(0, 2, 1, "好")]]
+        core._decode = MagicMock(return_value=SimpleNamespace(text="好", is_aborted=True))
+        stream = self.engine.create_stream()
+        stream.accept_waveform(16000, np.zeros(16000))
+        self.engine.decode_stream(stream, hotword_threshold=.85)
+        core._decode.assert_not_called()
+        self.engine.decode_stream(stream, hotword_threshold=.85)
+        core._decode.assert_called_once()
+        self.assertEqual(stream.result.text, "OK")

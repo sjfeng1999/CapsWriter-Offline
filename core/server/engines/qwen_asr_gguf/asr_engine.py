@@ -1,10 +1,12 @@
 # coding=utf-8
-import os
+from pathlib import Path
 import numpy as np
 from typing import Optional, List
 from .inference.asr import QwenASREngine as QwenInternalEngine
-from .inference.schema import ASREngineConfig, MsgType, StreamingMessage
-from ..base import BaseASREngine, RecognitionStream, EngineCapabilities, RecognitionResult
+from .inference.schema import ASREngineConfig
+from .hotwords import HotwordIndex, confirmed_text
+from . import logger
+from ..base import BaseASREngine, RecognitionStream, EngineCapabilities
 from ..language import get_language, ENGINE_QWEN_ASR
 
 
@@ -25,13 +27,15 @@ class QwenASREngine(BaseASREngine):
     def __init__(self, config: ASREngineConfig):
         super().__init__(config)
         self.engine = QwenInternalEngine(config)
+        self._hotwords = HotwordIndex(Path("hot.txt"))
 
     @property
     def capabilities(self) -> List[EngineCapabilities]:
         """声明具备的能力"""
         return [
-            EngineCapabilities.ASR, 
-            EngineCapabilities.PUNC
+            EngineCapabilities.ASR,
+            EngineCapabilities.PUNC,
+            EngineCapabilities.SMART_HOTWORDS,
         ]
 
     def create_stream(self, hotwords: Optional[str] = None) -> QwenASRStream:
@@ -60,35 +64,41 @@ class QwenASREngine(BaseASREngine):
         if len(audio_data) > max_samples:
             audio_data = audio_data[:max_samples]
 
-        # 1. 提交编码任务（同步调用）
-        audio_embd, enc_time = self.engine.encoder.encode(audio_data)
-        
-        # 3. 构造 Prompt 并解码（语言映射：统一代码 → Qwen3 英文明称）
+        audio_embd, _ = self.engine.encoder.encode(audio_data)
         mapped_lang = get_language(ENGINE_QWEN_ASR, language) if language else None
-        full_embd = self.engine._build_prompt_embd(
-            audio_embd=audio_embd,
-            prefix_text="", # 这里的 prefix_text 是 Assistant 已说的内容，流式分段时通常为空或使用 context
-            context=context,
-            language=mapped_lang
+
+        def prompt(hints):
+            return self.engine._build_prompt_embd(audio_embd, "", hints, mapped_lang)
+
+        initial = self.engine._safe_decode(
+            prompt(context), prefix_text="", rollback_num=5, is_last_chunk=True,
+            temperature=temperature, streaming=False,
         )
+        stream.result.text = initial.text
+        threshold = kwargs.get("hotword_threshold")
+        if threshold is None or not initial.text.strip() or initial.is_aborted:
+            return
 
-        # 4. 执行解码
-        res = self.engine._safe_decode(
-            full_embd, 
-            prefix_text="", 
-            rollback_num=5, 
-            is_last_chunk=True, 
-            temperature=temperature, 
-            streaming=False, 
-        )
+        try:
+            candidates = self._hotwords.candidates(initial.text, threshold)
+            if not candidates:
+                return
+            words = list(dict.fromkeys(m.hotword for m in candidates))
+            hints = "、".join(words)
+            review = prompt(f"{context}\n{hints}" if context else hints)
+            if len(review) + len(initial.stable_tokens) + 1 > self.config.n_ctx:
+                return
 
-        # 5. 更新结果
-        stream.result.text = res.text
-        # Qwen 纯 ASR 模式下暂不支持 token 级时间戳，由 server_recognize 自动补齐
-
-    def update_hotwords(self, hotwords: List[str]):
-        """Qwen 暂不支持热词动态更新"""
-        pass
+            # 复用音频特征，只复核一次。中止时已有可用的首轮结果。
+            second = self.engine._decode(
+                review, prefix_text="", rollback_num=5, is_last_chunk=True,
+                temperature=0.0, streaming=False,
+            )
+            if not second.is_aborted:
+                stream.result.text = confirmed_text(initial.text, second.text, candidates)
+            logger.debug("热词复核候选数 %d，采纳修改 %s", len(words), stream.result.text != initial.text)
+        except Exception:
+            logger.warning("热词复核失败，保留首次识别结果", exc_info=True)
 
     def cleanup(self):
         """释放资源"""

@@ -130,6 +130,8 @@ class WebSocketManager:
             return False
         
         try:
+            smart = Config.hot and getattr(Config, "smart_hotwords", False)
+            message.hotword_threshold = Config.hot_thresh if smart else None
             await self.state.websocket.send(message.to_json())
             return True
             

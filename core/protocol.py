@@ -35,6 +35,7 @@ class AudioMessage:
     seg_overlap: float = 2.0
     context: str = ''
     language: str = 'auto'
+    hotword_threshold: Optional[float] = None  # 非空时请求服务端复核热词
 
     def to_json(self) -> str:
         """序列化为 JSON 字符串"""
@@ -53,6 +54,7 @@ class AudioMessage:
             seg_overlap=data.get('seg_overlap', 2.0),
             context=data.get('context', ''),
             language=data.get('language', 'auto'),
+            hotword_threshold=data.get('hotword_threshold'),
         )
 
 
@@ -88,6 +90,7 @@ class RecognitionMessage:
     text_accu: str = ''
     tokens: List[str] = field(default_factory=list)
     timestamps: List[float] = field(default_factory=list)
+    hotwords_reviewed: bool = False
     
     def to_json(self) -> str:
         """序列化为 JSON 字符串"""
@@ -111,4 +114,5 @@ class RecognitionMessage:
             text_accu=data.get('text_accu', ''),
             tokens=data.get('tokens', []),
             timestamps=data.get('timestamps', []),
+            hotwords_reviewed=data.get('hotwords_reviewed', False),
         )

@@ -18,7 +18,7 @@ from watchdog.observers import Observer
 from rich.console import Console
 
 from .hot_rule import RuleCorrector
-from .hot_phoneme import PhonemeCorrector
+from core.hotword.hot_phoneme import PhonemeCorrector
 
 # 尝试导入主项目的统一组件，失败则使用本地默认值（独立运行模式）
 try:

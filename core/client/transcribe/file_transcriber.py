@@ -211,7 +211,7 @@ class FileTranscriber:
         corrected = text_accu
 
         # 1. 音素热词替换
-        if Config.hot:
+        if Config.hot and not message.hotwords_reviewed:
             correction = self.app.hotword.get_phoneme_corrector().correct(text_accu, k=10)
             corrected = correction.text
             # 记录热词匹配日志

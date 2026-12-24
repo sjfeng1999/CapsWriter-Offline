@@ -83,7 +83,14 @@ class TaskPipeline:
             # 3. 执行识别推理
             stream = self.recognizer.create_stream()
             stream.accept_waveform(task.samplerate, samples)
-            self.recognizer.decode_stream(stream, context=task.context, language=task.language)
+            caps = self.recognizer.capabilities
+            result.hotwords_reviewed = (
+                task.hotword_threshold is not None and EngineCapabilities.SMART_HOTWORDS in caps
+            )
+            self.recognizer.decode_stream(
+                stream, context=task.context, language=task.language,
+                hotword_threshold=task.hotword_threshold,
+            )
 
             # 更新基础时序
             result.time_start, result.time_submit = task.time_start, task.time_submit
@@ -97,7 +104,6 @@ class TaskPipeline:
 
             # 5. 路径 B: 对齐增强 (仅针对文件任务)
             # 门控：仅在“文件任务”且“引擎不支持时间戳”时，才调用外部 Aligner
-            caps = self.recognizer.capabilities
             if (task.type == 'file'
                 and EngineCapabilities.TIMESTAMPS not in caps 
                 and self.aligner 

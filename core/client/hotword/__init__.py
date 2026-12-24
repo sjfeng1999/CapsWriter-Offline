@@ -12,7 +12,7 @@ from core import get_logger
 logger = get_logger('client')
 
 
-from .hot_phoneme import PhonemeCorrector, CorrectionResult
+from core.hotword.hot_phoneme import PhonemeCorrector, CorrectionResult
 from .hot_rule import RuleCorrector
 from .manager import HotwordManager
 

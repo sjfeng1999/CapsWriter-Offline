@@ -210,9 +210,13 @@ class ResultProcessor:
 
         # 1. 音素检索，热词替换
         hotword_start = time.monotonic()
-        correction_result = self.hotword.get_phoneme_corrector().correct(text, k=10)
-        if Config.hot:
-            text = correction_result.text
+        matched_hotwords, potential_hotwords = [], []
+        if not message.hotwords_reviewed and (Config.hot or Config.llm_enabled):
+            correction = self.hotword.get_phoneme_corrector().correct(text, k=10)
+            potential_hotwords = correction.similars
+            if Config.hot:
+                text = correction.text
+                matched_hotwords = correction.matches
 
         # 2. 去掉末尾符号
         text = TextOutput.strip_punc(text)
@@ -226,7 +230,11 @@ class ResultProcessor:
         self.state.last_recognition_text = text
 
         # 控制台输出：时延 + 热词时延合并到一行
-        hotword_label = f'  热词时延: {hotword_elapsed:.2f}s' if Config.hot else ''
+        hotword_label = ''
+        if message.hotwords_reviewed:
+            hotword_label = '  智能热词已启用'
+        elif Config.hot:
+            hotword_label = f'  热词时延: {hotword_elapsed:.2f}s'
         console.print(f'    转录时延：{delay:.2f}s{hotword_label}')
 
         # 先显示原始识别结果
@@ -237,10 +245,6 @@ class ResultProcessor:
         if original_text_stripped != text:
             console.print(f'    热词替换：[cyan]{text}')
             logger.debug(f"热词替换后: {text[:50]}{'...' if len(text) > 50 else ''}")
-
-        # 热词匹配情况
-        matched_hotwords = correction_result.matches
-        potential_hotwords = correction_result.similars
 
         # 1. 显示完全匹配/已替换的热词
         if matched_hotwords and Config.hot:
