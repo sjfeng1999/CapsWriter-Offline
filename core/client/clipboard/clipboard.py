@@ -1,140 +1,191 @@
 # coding: utf-8
 """
-剪贴板工具模块
+剪贴板与跨平台快捷键注入模块
 
-提供统一的剪贴板操作接口，包括：
-1. 安全读取剪贴板（支持多种编码）
-2. 安全写入剪贴板
-3. 剪贴板保存/恢复上下文管理器
-4. 粘贴文本（模拟 Ctrl+V）
+提供统一的剪贴板读写与粘贴/复制/回车注入：
+- macOS 优先走 pbcopy/pbpaste 避免 CoreFoundation 剪贴板线程异常，
+  按键注入优先走进程内 Quartz CGEvent（毫秒级，带合成事件标记防自捕获），失败回退 osascript。
+- Windows/Linux 沿用 pyclip + pynput。
 """
+
 import asyncio
 import platform
+import subprocess
+import sys
 from contextlib import contextmanager
+from typing import Optional
+
 import pyclip
-from pynput import keyboard
+from config_client import ClientConfig as Config
+from core.client.shortcut.key_mapper import MACOS_SYNTHETIC_EVENT_TAG
 from . import logger
 
-
-# 支持的编码列表
 CLIPBOARD_ENCODINGS = ['utf-8', 'gbk', 'utf-16', 'latin1']
 
 
+def _read_clipboard_raw() -> bytes:
+    if platform.system() == 'Darwin':
+        result = subprocess.run(['pbpaste'], check=True, capture_output=True, timeout=2)
+        return result.stdout
+
+    clipboard_data = pyclip.paste()
+    if isinstance(clipboard_data, bytes):
+        return clipboard_data
+    if isinstance(clipboard_data, str):
+        return clipboard_data.encode('utf-8')
+    return b''
+
+
+def _write_clipboard_text(content: str) -> None:
+    if platform.system() == 'Darwin':
+        subprocess.run(['pbcopy'], input=content.encode('utf-8'), check=True, timeout=2)
+        return
+    # Windows 下 pyclip.copy(bytes) 会写入 CF_RIFF 而非 CF_UNICODETEXT，必须传入 str
+    pyclip.copy(content)
+
+
 def safe_paste() -> str:
-    """
-    安全地从剪贴板读取并解码文本
-
-    尝试多种编码方式，确保能够正确读取
-
-    Returns:
-        解码后的文本字符串，失败返回空字符串
-    """
+    """安全地从剪贴板读取并解码文本，失败返回空字符串。"""
     try:
-        clipboard_data = pyclip.paste()
-
-        # 尝试多种编码方式
+        clipboard_data = _read_clipboard_raw()
+        if not clipboard_data:
+            return ""
         for encoding in CLIPBOARD_ENCODINGS:
             try:
                 return clipboard_data.decode(encoding)
-            except (UnicodeDecodeError, AttributeError):
+            except UnicodeDecodeError:
                 continue
-
-        # 如果所有编码都失败，返回空字符串
         logger.debug(f"剪贴板解码失败，尝试了编码: {CLIPBOARD_ENCODINGS}")
         return ""
-
-    except Exception as e:
-        logger.warning(f"剪贴板读取失败: {e}")
+    except Exception as exc:
+        logger.warning(f"剪贴板读取失败: {exc}")
         return ""
 
 
-def safe_copy(content: str) -> bool:
-    """
-    安全地复制内容到剪贴板
-
-    Args:
-        content: 要复制的内容
-
-    Returns:
-        是否成功
-    """
-    if not content:
+def safe_copy(content: Optional[str]) -> bool:
+    """安全地复制内容到剪贴板（允许空字符串以支持恢复空剪贴板）。"""
+    if content is None:
         return False
-
     try:
-        pyclip.copy(content)
+        _write_clipboard_text(content)
         logger.debug(f"剪贴板写入成功，长度: {len(content)}")
         return True
-    except Exception as e:
-        logger.warning(f"剪贴板写入失败: {e}")
+    except Exception as exc:
+        logger.warning(f"剪贴板写入失败: {exc}")
         return False
 
 
-def copy_to_clipboard(content: str):
-    """
-    复制内容到剪贴板（兼容旧 API）
+def copy_to_clipboard(content: str) -> bool:
+    return safe_copy(content)
 
-    Args:
-        content: 要复制的内容
-    """
-    safe_copy(content)
+
+def _post_macos_key(keycode: int, flags: int = 0) -> bool:
+    """使用 Quartz 在进程内直接发送按键事件，并写入合成标记防止被自身 tap 拦截。"""
+    try:
+        import Quartz
+
+        source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+        for is_down in (True, False):
+            ev = Quartz.CGEventCreateKeyboardEvent(source, keycode, is_down)
+            if flags:
+                Quartz.CGEventSetFlags(ev, flags)
+            Quartz.CGEventSetIntegerValueField(
+                ev, Quartz.kCGEventSourceUserData, MACOS_SYNTHETIC_EVENT_TAG
+            )
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        return True
+    except Exception as exc:
+        logger.warning(f"Quartz 按键注入失败 (keycode={keycode:#x}): {exc}")
+        return False
+
+
+def _post_macos_paste() -> bool:
+    import Quartz
+
+    if _post_macos_key(0x09, Quartz.kCGEventFlagMaskCommand):
+        return True
+    result = subprocess.run(
+        ['osascript', '-e', 'tell application "System Events" to keystroke "v" using command down'],
+        check=False,
+        capture_output=True,
+        timeout=3,
+    )
+    if result.returncode == 0:
+        return True
+    stderr = result.stderr.decode('utf-8', errors='replace').strip()
+    logger.warning(
+        f"自动粘贴失败（请确认已开启「辅助功能」权限，结果已保留在剪贴板中可手动 Cmd+V）: {stderr}"
+    )
+    return False
+
+
+def post_copy_shortcut() -> bool:
+    """跨平台模拟复制快捷键（macOS: Cmd+C，Windows/Linux: Ctrl+C）。"""
+    if platform.system() == 'Darwin':
+        import Quartz
+        return _post_macos_key(0x08, Quartz.kCGEventFlagMaskCommand)
+    if sys.platform == 'win32':
+        import keyboard
+        keyboard.press_and_release('ctrl+c')
+        return True
+    from pynput import keyboard as pynput_kb
+    controller = pynput_kb.Controller()
+    with controller.pressed(pynput_kb.Key.ctrl):
+        controller.tap('c')
+    return True
+
+
+def post_enter_key() -> bool:
+    """跨平台模拟回车键。"""
+    if platform.system() == 'Darwin':
+        return _post_macos_key(0x24)
+    if sys.platform == 'win32':
+        import keyboard
+        keyboard.press_and_release('enter')
+        return True
+    from pynput import keyboard as pynput_kb
+    pynput_kb.Controller().tap(pynput_kb.Key.enter)
+    return True
 
 
 @contextmanager
 def save_and_restore_clipboard():
-    """
-    剪贴板保存/恢复上下文管理器
-
-    用法:
-        with save_and_restore_clipboard():
-            # 在这里操作剪贴板
-            pyclip.copy("临时内容")
-        # 退出后剪贴板恢复原内容
-    """
     original = safe_paste()
     try:
         yield
     finally:
-        if original:
-            pyclip.copy(original)
+        if safe_copy(original):
             logger.debug("剪贴板已恢复")
 
 
-async def paste_text(text: str, restore_clipboard: bool = True):
+async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
     """
-    通过模拟 Ctrl+V 粘贴文本
+    写入剪贴板并模拟粘贴（macOS: Cmd+V，Windows/Linux: Ctrl+V）。
 
-    Args:
-        text: 要粘贴的文本
-        restore_clipboard: 粘贴后是否恢复原剪贴板内容
+    若 macOS 粘贴注入失败（例如辅助功能未授权），不覆盖剪贴板，方便用户手动 Cmd+V。
     """
-    # 保存剪切板
-    original = ''
+    is_macos = platform.system() == 'Darwin'
+    original: Optional[str] = None
     if restore_clipboard:
-        try:
-            original = safe_paste()
-        except:
-            pass
+        original = safe_paste()
 
-    # 复制要粘贴的文本
-    pyclip.copy(text)
-    logger.debug(f"已复制文本到剪贴板，长度: {len(text)}")
+    if not safe_copy(text):
+        logger.warning("识别文本写入剪贴板失败，已跳过自动粘贴")
+        return False
 
-    # 粘贴结果（使用 pynput 模拟 Ctrl+V）
-    controller = keyboard.Controller()
-    if platform.system() == 'Darwin':
-        # macOS: Command+V
-        with controller.pressed(keyboard.Key.cmd):
-            controller.tap('v')
+    if is_macos:
+        pasted = _post_macos_paste()
     else:
-        # Windows/Linux: Ctrl+V
-        with controller.pressed(keyboard.Key.ctrl):
+        from pynput import keyboard as pynput_kb
+        controller = pynput_kb.Controller()
+        with controller.pressed(pynput_kb.Key.ctrl):
             controller.tap('v')
-    
-    logger.debug("已发送粘贴命令 (Ctrl+V)")
+        pasted = True
 
-    # 还原剪贴板
-    if restore_clipboard and original:
-        await asyncio.sleep(0.1)
-        pyclip.copy(original)
-        logger.debug("剪贴板已恢复")
+    if pasted and restore_clipboard and original is not None:
+        delay = getattr(Config, 'macos_paste_restore_delay', 0.15) if is_macos else 0.1
+        await asyncio.sleep(delay)
+        if safe_copy(original):
+            logger.debug("剪贴板已恢复")
+
+    return pasted

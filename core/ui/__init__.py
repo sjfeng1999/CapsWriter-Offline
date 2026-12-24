@@ -37,7 +37,20 @@ def set_ui_logger(real_logger):
 # 导出组件
 # ============================================================
 
-from .toast import toast, toast_stream, ToastMessage, ToastMessageManager
+try:
+    from .toast import toast, toast_stream, ToastMessage, ToastMessageManager
+except ImportError:
+    ToastMessage = None
+    ToastMessageManager = None
+
+    def toast(text: str, *args, **kwargs):
+        logger.info(f"[Toast] {text}")
+        return None
+
+    def toast_stream(*args, **kwargs):
+        logger.warning("当前 Python 环境未安装 tkinter，无法显示流式 Toast 窗口")
+        return None
+
 from .tray import enable_min_to_tray, stop_tray
 
 __all__ = [

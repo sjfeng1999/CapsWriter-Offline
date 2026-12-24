@@ -6,7 +6,7 @@ LLM Typing 输出模式
 - paste=False: 实时流式 write，每个字都打出来
 """
 import asyncio
-import keyboard
+import sys
 
 from config_client import ClientConfig as Config
 from core.tools.asyncio_to_thread import to_thread
@@ -29,6 +29,9 @@ async def handle_typing_mode(handler, text: str, paste: bool = None, matched_hot
         return (result_text, 0, 0.0)
 
     handler.monitor.reset()  # 重置停止标志
+
+    if sys.platform == 'darwin':
+        paste = True
 
     try:
         if paste:
@@ -58,6 +61,7 @@ async def _process_paste(handler, role_config, content, matched_hotwords) -> tup
 
 async def _process_streaming(handler, role_config, content, matched_hotwords) -> tuple:
     """处理流式打字模式：边生成边模拟按键打字"""
+    import keyboard
     chunks = []
     pending_buffer = ""
 
@@ -117,8 +121,9 @@ async def _process_streaming(handler, role_config, content, matched_hotwords) ->
 
 async def output_text(text: str, paste: bool = None):
     """输出文本（根据 paste 或 Config.paste 选择方式）"""
-    if paste:
+    if paste or sys.platform == 'darwin':
         await paste_text(text, restore_clipboard=Config.restore_clip)
     else:
+        import keyboard
         logger.debug(f"output_text: keyboard.write '{text}'")
         keyboard.write(text)

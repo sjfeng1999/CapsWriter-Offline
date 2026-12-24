@@ -23,14 +23,20 @@ from core.ui import (
     toast_stream,
     ToastMessage,
     ToastMessageManager,
-    ToastMessageManager,
     enable_min_to_tray,
     stop_tray,
 )
 
-# 4. 导出菜单处理器（供 Startup 使用）
-from core.ui.hotword_menu_handler import on_add_hotword
-from core.ui.context_menu_handler import on_edit_context
+# 4. 导出菜单处理器（tkinter 不可用时延迟降级，避免阻断客户端启动）
+try:
+    from core.ui.hotword_menu_handler import on_add_hotword
+    from core.ui.context_menu_handler import on_edit_context
+except ImportError:
+    def on_add_hotword():
+        logger.warning("当前 Python 环境未安装 tkinter，请直接编辑 hot.txt")
+
+    def on_edit_context():
+        logger.warning("当前 Python 环境未安装 tkinter，请直接编辑 config_client.py")
 
 __all__ = [
     'logger',

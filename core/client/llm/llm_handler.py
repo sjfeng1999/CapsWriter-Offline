@@ -82,8 +82,10 @@ class LLMHandler:
 
     def start(self):
         """启动 LLM 系统的子服务监控"""
+        from config_client import ClientConfig as Config
         self.watcher.start()
-        self.monitor.start()
+        if Config.llm_enabled:
+            self.monitor.start()
         logger.debug("LLM 系统子服务已启动")
 
     def stop(self):

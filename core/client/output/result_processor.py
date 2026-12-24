@@ -8,16 +8,17 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from typing import TYPE_CHECKING, Callable, Optional
 
 from config_client import ClientConfig as Config
+from core.client.clipboard.clipboard import post_enter_key
 from core.client.state import console
 from core.protocol import RecognitionMessage
 
 from core.client.output.text_output import TextOutput, add_final_period
 from core.tools.window_detector import get_active_window_info
-import keyboard
 from . import logger
 
 from core.client.udp.udp_broadcaster import broadcast_output_udp
@@ -61,7 +62,7 @@ def _estimate_tokens(text: str) -> int:
 async def _auto_enter(delay: float) -> None:
     """延迟发送回车键"""
     await asyncio.sleep(delay)
-    keyboard.press_and_release('enter')
+    post_enter_key()
     logger.debug(f"自动回车已发送 (延迟 {delay}s)")
 
 
@@ -154,21 +155,14 @@ class ResultProcessor:
         return f'    模型结果{role_label}：{result_text}{speed_label}'
     
     def _log_modifier_key_state(self) -> None:
-        """
-        检测并记录当前按下的所有键
-        
-        用于调试按键卡住问题。
-        """
+        """检测并记录当前按下的所有键（仅 Windows 调试用）。"""
+        if sys.platform != 'win32':
+            return
         try:
             import keyboard
-            
-            # 获取所有当前按下的键
             pressed_keys = keyboard._pressed_events
-            
-            # if pressed_keys:
             key_names = list(pressed_keys.keys())
             logger.debug(f"当前按下的键: {key_names}")
-                
         except Exception as e:
             logger.debug(f"检测按键状态失败: {e}")
     

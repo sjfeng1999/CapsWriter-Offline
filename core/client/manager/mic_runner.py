@@ -27,14 +27,16 @@ class MicRunner:
 
     def start_resources(self):
         """初始化麦克风模式特有资源 (音频硬件、快捷键、UI 托盘)"""
-        # 1. 托盘
-        self.tray_manager.start()
+        # 1. 托盘（macOS 菜单栏模式由主线程 NSStatusItem 接管）
+        if getattr(self.app, 'enable_tray', True):
+            self.tray_manager.start()
 
         # 2. UI 提示
         TipsDisplay.show_mic_tips()
 
-        # 3. 开启运行组件 (音频流、快捷键监听)
-        self.app.stream.start()
+        # 3. 开启运行组件 (音频流按平台策略决定是否常驻、快捷键监听)
+        if self.app.stream.should_start_immediately():
+            self.app.stream.start()
         self.app.shortcut.start()
         
         # 4. 开启 UDP 控制 (如果启用)

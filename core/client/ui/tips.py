@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 from rich.markdown import Markdown
 
@@ -22,12 +23,14 @@ def _format_shortcut_name(key: str) -> str:
     格式化快捷键名称用于显示
 
     Args:
-        key: 快捷键名称（如 'caps_lock', 'f12'）
+        key: 快捷键名称（如 'fn', 'caps_lock', 'f13'）
 
     Returns:
-        str: 格式化后的名称（如 'CapsLock', 'F12'）
+        str: 格式化后的名称（如 'Fn', 'Caps Lock', 'F13'）
     """
-    # 将下划线替换为空格，然后标题化
+    special = {'fn': 'Fn (🌐)', 'cmd_r': 'Right Cmd', 'alt_r': 'Right Option', 'shift_r': 'Right Shift'}
+    if key.lower() in special:
+        return special[key.lower()]
     return key.replace('_', ' ').title()
 
 
@@ -62,34 +65,37 @@ class TipsDisplay:
         console.rule('[bold #d55252]CapsWriter Offline Client[/]')
         console.print(f'\n版本：[bold green]{__version__}[/]')
 
+        platform_note = (
+            "在 macOS 上需授予「麦克风」「辅助功能」「输入监控」权限；建议在系统设置中将「按下 🌐 键时」设为「不执行任何操作」。"
+            if sys.platform == 'darwin'
+            else "如需在管理员权限运行的程序（如任务管理器、游戏）中输入，请**以管理员权限运行客户端**。"
+        )
         markdown = f'''
 
-项目地址：https://github.com/HaujetZhao/CapsWriter-Offline
+项目地址：https://github.com/sjfeng1999/CapsWriter-Offline
 
-**CapsWriter-Offline** 是一个专为 Windows 打造的**完全离线**语音输入工具。
+**CapsWriter-Offline** 是一个支持 Windows 与 Apple Silicon macOS 的**完全离线**语音输入工具。
 
 使用步骤：
 
-1. 运行 **Server** 端，它作为「大脑」负责 AI 推理，约占用 1.5G 内存。
-2. 运行 **Client** 端，它作为「耳朵」负责听音和打字上屏。
+1. 运行 **Server** 端，它作为「大脑」负责 AI 推理。
+2. 运行 **Client** 端，它作为「耳朵」负责听音和上屏。
 3. 按住快捷键（`{shortcuts_display}`）说话，松开即输入。
-4. 将音视频文件拖动到 **Client** 端 exe 文件后松开，可转录生成字幕。
 
 
 特性：
 
 1. **快、准、稳**：完全离线运行，响应极快，支持自动标点、数字 ITN 和中英间距调整。
-2. **热词系统** 支持在 `hot.txt` 添加中英文词条，Qwen3-ASR 可开启录音复核。
+2. **热词系统**：支持在 `hot.txt` 添加中英文词条，Qwen3-ASR 可开启录音复核。
 3. **正则替换**：支持 `hot-rule.txt` 强制替换规则。
 4. **LLM 助手**：支持调用大语言模型，用于润色、翻译、代码助手等角色，可配置读取选中文字。
-5. **录音和听写日记归档** 当前{"已开启" if Config.save_audio else "已关闭"}，可在 `config_client.py` 中修改 `save_audio`。
-6. **托盘管理**：右键托盘图标可快速切换模型、修改配置、查看日志或隐藏黑窗口。
+5. **录音和听写日记归档**：当前{"已开启" if Config.save_audio else "已关闭"}，可在 `config_client.py` 中修改 `save_audio`。
 
 
 注意事项：
 
-1. 当前快捷键：`{shortcuts_display}`，可在 `config.py` 中修改。
-2. 如需在管理员权限运行的程序（如任务管理器、游戏）中输入，请**以管理员权限运行客户端**。
+1. 当前快捷键：`{shortcuts_display}`，可在 `config_client.py` 中修改。
+2. {platform_note}
 3. 听写自动补句号当前{"已开启" if getattr(Config, 'add_final_period', True) else "已关闭"}，可在 `config_client.py` 中修改 `add_final_period`。
 4. 启用录音归档时，检测到 `FFmpeg` 会保存为 `mp3`，否则保存为 `wav`。
         '''

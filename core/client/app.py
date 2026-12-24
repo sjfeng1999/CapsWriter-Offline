@@ -43,17 +43,18 @@ class CapsWriterClient:
     
     管理的外部接口简洁：start()。
     """
-    def __init__(self):
+    def __init__(self, enable_tray: bool = True, on_recording_change=None):
         # 确保正确的工作目录
         self.base_dir = Path(__file__).parents[2]
         os.chdir(self.base_dir)
+        self.enable_tray = enable_tray
             
         # 初始化事件循环
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
             
         # 初始化状态容器
-        self.state = ClientState(app=self)
+        self.state = ClientState(app=self, on_recording_change=on_recording_change)
 
         # 初始化热词管理器
         self.hotword = HotwordManager(
@@ -114,15 +115,16 @@ class CapsWriterClient:
         console.print('[green4]再见！')
 
 
-    def start(self):
+    def start(self, register_signals: bool = True):
         """
         启动客户端 (唯一入口)
         
         自动根据命令行参数识别模式。内部管理异步循环。
         """
 
-        # 注册退出函数
-        register_signal(self.stop)
+        # 注册退出函数（在 macOS .app 子线程运行时由主线程统一处理信号）
+        if register_signals:
+            register_signal(self.stop)
 
         files = [Path(f) for f in sys.argv[1:] if os.path.exists(f)]
 

@@ -5,19 +5,65 @@
 处理按键名称和虚拟键码之间的转换，以及相关常量定义
 """
 
+import sys
 from pynput import keyboard
-from pynput._util.win32 import KeyTranslator
 from . import logger
 
-
-# 创建键盘翻译器实例（用于 VK 到字符的转换）
-_key_translator = KeyTranslator()
+if sys.platform == 'win32':
+    from pynput._util.win32 import KeyTranslator
+    _key_translator = KeyTranslator()
+else:
+    _key_translator = None
 
 # 特殊键 VK 映射（从 pynput 复制）
 _SPECIAL_KEYS = {
     key.value.vk: key
     for key in keyboard.Key
+    if getattr(key.value, 'vk', None) is not None
 }
+
+# macOS Quartz 虚拟键码与修饰标志映射
+# (keycode_set, generic_flag_mask, device_side_flag_mask)
+MACOS_MODIFIER_KEYS = {
+    'fn':        ((0x3F, 0xB3), 0x00800000, 0),       # kVK_Function / Globe, kCGEventFlagMaskSecondaryFn
+    'cmd':       ((0x37,),      0x00100000, 0x0008),  # kVK_Command, NX_DEVICELCMDKEYMASK
+    'cmd_l':     ((0x37,),      0x00100000, 0x0008),
+    'cmd_r':     ((0x36,),      0x00100000, 0x0010),  # kVK_RightCommand, NX_DEVICERCMDKEYMASK
+    'shift':     ((0x38,),      0x00020000, 0x0002),  # kVK_Shift, NX_DEVICELSHIFTKEYMASK
+    'shift_l':   ((0x38,),      0x00020000, 0x0002),
+    'shift_r':   ((0x3C,),      0x00020000, 0x0004),  # kVK_RightShift, NX_DEVICERSHIFTKEYMASK
+    'alt':       ((0x3A,),      0x00080000, 0x0020),  # kVK_Option, NX_DEVICELALTKEYMASK
+    'alt_l':     ((0x3A,),      0x00080000, 0x0020),
+    'alt_r':     ((0x3D,),      0x00080000, 0x0040),  # kVK_RightOption, NX_DEVICERALTKEYMASK
+    'alt_gr':    ((0x3D,),      0x00080000, 0x0040),
+    'ctrl':      ((0x3B,),      0x00040000, 0x0001),  # kVK_Control, NX_DEVICELCTLKEYMASK
+    'ctrl_l':    ((0x3B,),      0x00040000, 0x0001),
+    'ctrl_r':    ((0x3E,),      0x00040000, 0x2000),  # kVK_RightControl, NX_DEVICERCTLKEYMASK
+    'caps_lock': ((0x39,),      0x00010000, 0),       # kVK_CapsLock, kCGEventFlagMaskAlphaShift
+}
+
+# macOS 普通键 Quartz 虚拟键码 -> 标准键名
+MACOS_KEYCODE_TO_NAME = {
+    0x00: 'a', 0x0B: 'b', 0x08: 'c', 0x02: 'd', 0x0E: 'e', 0x03: 'f',
+    0x05: 'g', 0x04: 'h', 0x22: 'i', 0x26: 'j', 0x28: 'k', 0x25: 'l',
+    0x2E: 'm', 0x2D: 'n', 0x1F: 'o', 0x23: 'p', 0x0C: 'q', 0x0F: 'r',
+    0x01: 's', 0x11: 't', 0x20: 'u', 0x09: 'v', 0x0D: 'w', 0x07: 'x',
+    0x10: 'y', 0x06: 'z',
+    0x1D: '0', 0x12: '1', 0x13: '2', 0x14: '3', 0x15: '4',
+    0x17: '5', 0x16: '6', 0x1A: '7', 0x1C: '8', 0x19: '9',
+    0x24: 'enter', 0x30: 'tab', 0x31: 'space', 0x33: 'backspace',
+    0x35: 'esc', 0x75: 'delete', 0x73: 'home', 0x77: 'end',
+    0x74: 'page_up', 0x79: 'page_down',
+    0x7B: 'left', 0x7C: 'right', 0x7D: 'down', 0x7E: 'up',
+    0x7A: 'f1',  0x78: 'f2',  0x63: 'f3',  0x76: 'f4',
+    0x60: 'f5',  0x61: 'f6',  0x62: 'f7',  0x64: 'f8',
+    0x65: 'f9',  0x6D: 'f10', 0x67: 'f11', 0x6F: 'f12',
+    0x69: 'f13', 0x6B: 'f14', 0x71: 'f15', 0x6A: 'f16',
+    0x40: 'f17', 0x4F: 'f18', 0x50: 'f19', 0x5A: 'f20',
+}
+MACOS_NAME_TO_KEYCODE = {name: code for code, name in MACOS_KEYCODE_TO_NAME.items()}
+MACOS_MOUSE_BUTTON_MAP = {3: 'x1', 4: 'x2'}
+MACOS_SYNTHETIC_EVENT_TAG = 0x43575254  # 'CWRT'，用于识别本进程补发的合成事件
 
 # 小键盘按键映射（VK -> 名称）
 NUMPAD_KEYS = {

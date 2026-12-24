@@ -30,27 +30,69 @@ if TYPE_CHECKING:
 
 
 class _MicResampler:
-    """跨录音块连续低通滤波，在松键时补齐滤波器尾部。"""
+    """跨录音块连续降采样到 16 kHz；48 kHz 走低通 FIR 滤波，其余采样率走连续线性重采样。"""
 
     _step = AudioStreamManager.SAMPLE_RATE // AudioFormat.SAMPLE_RATE
     _half = 10 * _step
     _kernel = np.sinc(np.arange(-_half, _half + 1) / _step) * np.kaiser(2 * _half + 1, 5)
     _kernel = (_kernel / _kernel.sum()).astype(np.float32)
 
-    def __init__(self):
+    def __init__(self, input_rate: int = AudioStreamManager.SAMPLE_RATE):
+        self.input_rate = int(input_rate)
         self._pending = np.zeros(self._half, dtype=np.float32)
+        self._ratio = self.input_rate / AudioFormat.SAMPLE_RATE
+        self._phase = 0.0
+        self._tail = np.empty(0, dtype=np.float32)
 
     def process(self, mono: np.ndarray, final: bool) -> np.ndarray:
-        samples = np.concatenate((self._pending, mono))
-        if final:
-            samples = np.pad(samples, (0, self._half))
-        if len(samples) < len(self._kernel):
-            self._pending = samples
+        if self.input_rate == AudioFormat.SAMPLE_RATE:
+            return mono.astype(np.float32, copy=False)
+
+        if self.input_rate == AudioStreamManager.SAMPLE_RATE:
+            samples = np.concatenate((self._pending, mono))
+            if final:
+                samples = np.pad(samples, (0, self._half))
+            if len(samples) < len(self._kernel):
+                self._pending = samples
+                return np.empty(0, dtype=np.float32)
+
+            output = np.convolve(samples, self._kernel, mode="valid")[::self._step]
+            self._pending = samples[len(output) * self._step:].copy()
+            return output
+
+        # 非 48k/16k 设备（如 macOS 44.1 kHz / 24 kHz 蓝牙或外置麦）连续重采样到 16 kHz
+        samples = np.concatenate((self._tail, mono.astype(np.float32, copy=False)))
+        if len(samples) == 0:
+            return np.empty(0, dtype=np.float32)
+        if len(samples) == 1:
+            if final:
+                self._tail = np.empty(0, dtype=np.float32)
+                return samples.copy()
+            self._tail = samples
             return np.empty(0, dtype=np.float32)
 
-        output = np.convolve(samples, self._kernel, mode="valid")[::self._step]
-        self._pending = samples[len(output) * self._step:].copy()
-        return output
+        limit = len(samples) - 1
+        if self._phase > limit:
+            self._tail = samples[-1:].copy()
+            self._phase -= limit
+            return np.empty(0, dtype=np.float32)
+
+        n_out = int(np.floor((limit - self._phase) / self._ratio)) + 1
+        positions = self._phase + np.arange(n_out, dtype=np.float64) * self._ratio
+        idx = np.floor(positions).astype(np.int64)
+        frac = (positions - idx).astype(np.float32)
+        next_idx = np.minimum(idx + 1, limit)
+        output = samples[idx] * (1.0 - frac) + samples[next_idx] * frac
+
+        next_pos = self._phase + n_out * self._ratio
+        consumed = int(np.floor(next_pos))
+        if final:
+            self._tail = np.empty(0, dtype=np.float32)
+            self._phase = 0.0
+        else:
+            self._tail = samples[consumed:].copy()
+            self._phase = next_pos - consumed
+        return output.astype(np.float32, copy=False)
 
 
 class AudioRecorder:
@@ -115,14 +157,17 @@ class AudioRecorder:
 
             self._start_time = 0.0
             self._duration = 0.0
+            input_rate = AudioStreamManager.SAMPLE_RATE
             cache = []
-            resampler = _MicResampler()
+            resampler = _MicResampler(input_rate)
             self._file_manager = AudioFileManager() if Config.save_audio else None
 
             while task := await self.state.queue_in.get():
                 self.state.queue_in.task_done()
                 if task['type'] == 'begin':
                     self._start_time = task['time']
+                    input_rate = int(task.get('sample_rate') or AudioStreamManager.SAMPLE_RATE)
+                    resampler = _MicResampler(input_rate)
                     continue
 
                 final = task['type'] == 'finish'
@@ -139,7 +184,7 @@ class AudioRecorder:
                             path, _ = self._file_manager.create(data.shape[1], self._start_time)
                             self.state.register_audio_file(self.task_id, path)
                         self._file_manager.write(data)
-                    self._duration += len(data) / AudioStreamManager.SAMPLE_RATE
+                    self._duration += len(data) / input_rate
                     mono = data.mean(axis=1)
                 else:
                     mono = np.empty(0, dtype=np.float32)

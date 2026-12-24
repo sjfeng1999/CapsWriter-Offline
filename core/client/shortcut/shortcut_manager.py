@@ -9,6 +9,7 @@
 4. hold_mode 和 click_mode 支持
 """
 from __future__ import annotations
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Dict, List, Optional
@@ -51,6 +52,7 @@ class ShortcutManager:
         # 监听器
         self.keyboard_listener: Optional[keyboard.Listener] = None
         self.mouse_listener: Optional[mouse.Listener] = None
+        self.macos_listener = None
 
         # 快捷键任务映射（key -> ShortcutTask）
         self.tasks: Dict[str, ShortcutTask] = {}
@@ -247,6 +249,40 @@ class ShortcutManager:
 
         return True  # 放行
 
+    # ========== macOS 事件分发 ==========
+
+    def _on_macos_action(self, action: str, key_name: str) -> None:
+        task = self.tasks.get(key_name)
+        if task is None:
+            return
+        if action == 'keydown':
+            self._event_handler.handle_keydown(key_name, task)
+        elif action == 'keyup':
+            self._event_handler.handle_keyup(key_name, task)
+        elif action == 'cancel':
+            if task.is_recording:
+                logger.debug(f"[{key_name}] 检测到组合键，取消本次录音")
+                task.cancel()
+        elif action == 'mouse_down':
+            self._event_handler.handle_keydown(key_name, task)
+        elif action == 'mouse_up':
+            self._handle_mouse_keyup(key_name, task)
+
+    @property
+    def is_ready(self) -> bool:
+        if sys.platform == 'darwin':
+            return bool(self.macos_listener and self.macos_listener.tap_ready)
+        return bool(
+            (self.keyboard_listener and self.keyboard_listener.is_alive())
+            or (self.mouse_listener and self.mouse_listener.is_alive())
+        )
+
+    @property
+    def macos_tap_state(self) -> str:
+        if sys.platform != 'darwin' or self.macos_listener is None:
+            return 'ready' if self.is_ready else 'starting'
+        return self.macos_listener.check_health()
+
     # ========== 公共接口 ==========
 
     def start(self) -> None:
@@ -254,25 +290,41 @@ class ShortcutManager:
         has_keyboard = any(s.type == 'keyboard' for s in self.shortcuts if s.enabled)
         has_mouse = any(s.type == 'mouse' for s in self.shortcuts if s.enabled)
 
-        if has_keyboard:
-            if self.keyboard_listener and self.keyboard_listener.is_alive():
-                logger.debug("键盘监听器已在运行，跳过启动")
-            else:
-                self.keyboard_listener = keyboard.Listener(
-                    win32_event_filter=self.create_keyboard_filter()
+        if sys.platform == 'darwin':
+            if has_keyboard or has_mouse:
+                from .macos_listener import MacOSEventTapListener
+                watched = {s.key: s.suppress for s in self.shortcuts if s.enabled}
+                self.macos_listener = MacOSEventTapListener(
+                    watched_keys=watched,
+                    on_action=self._on_macos_action,
+                    listen_keyboard=has_keyboard,
+                    listen_mouse=has_mouse,
                 )
-                self.keyboard_listener.start()
-                logger.info("键盘监听器已启动")
+                if self.macos_listener.start():
+                    logger.info("macOS Quartz CGEventTap 监听器已启动")
+                else:
+                    from core.client.state import console
+                    console.print(f"[bold red]{self.macos_listener.error}[/bold red]")
+        else:
+            if has_keyboard:
+                if self.keyboard_listener and self.keyboard_listener.is_alive():
+                    logger.debug("键盘监听器已在运行，跳过启动")
+                else:
+                    self.keyboard_listener = keyboard.Listener(
+                        win32_event_filter=self.create_keyboard_filter()
+                    )
+                    self.keyboard_listener.start()
+                    logger.info("键盘监听器已启动")
 
-        if has_mouse:
-            if self.mouse_listener and self.mouse_listener.is_alive():
-                logger.debug("鼠标监听器已在运行，跳过启动")
-            else:
-                self.mouse_listener = mouse.Listener(
-                    win32_event_filter=self.create_mouse_filter()
-                )
-                self.mouse_listener.start()
-                logger.info("鼠标监听器已启动")
+            if has_mouse:
+                if self.mouse_listener and self.mouse_listener.is_alive():
+                    logger.debug("鼠标监听器已在运行，跳过启动")
+                else:
+                    self.mouse_listener = mouse.Listener(
+                        win32_event_filter=self.create_mouse_filter()
+                    )
+                    self.mouse_listener.start()
+                    logger.info("鼠标监听器已启动")
 
         # 打印所有启用的快捷键
         for shortcut in self.shortcuts:
@@ -283,6 +335,15 @@ class ShortcutManager:
 
     def stop(self) -> None:
         """停止所有监听器和清理资源"""
+        if self.macos_listener:
+            try:
+                self.macos_listener.stop()
+                logger.debug("macOS 监听器已停止")
+            except Exception:
+                pass
+            finally:
+                self.macos_listener = None
+
         if self.keyboard_listener:
             try:
                 self.keyboard_listener.stop()

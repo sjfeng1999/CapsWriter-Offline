@@ -1,4 +1,5 @@
 import os
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -8,14 +9,35 @@ __version__ = '2.6'
 # 项目根目录
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+_IS_MACOS = sys.platform == 'darwin'
 
-# 客户端配置
-class ClientConfig:
-    addr = '127.0.0.1'          # Server 地址
-    port = '6016'               # Server 端口
 
-    # 快捷键配置列表
-    shortcuts = [
+def _default_shortcuts():
+    if _IS_MACOS:
+        return [
+            {
+                'key': 'fn',            # macOS 默认按住 Fn (🌐) 说话
+                'type': 'keyboard',
+                'suppress': False,
+                'hold_mode': True,
+                'enabled': True
+            },
+            {
+                'key': 'f13',
+                'type': 'keyboard',
+                'suppress': False,
+                'hold_mode': True,
+                'enabled': True
+            },
+            {
+                'key': 'x2',
+                'type': 'mouse',
+                'suppress': True,
+                'hold_mode': True,
+                'enabled': True
+            },
+        ]
+    return [
         {
             'key': 'caps_lock',     # 监听大写锁定键
             'type': 'keyboard',     # 是键盘快捷键
@@ -39,11 +61,25 @@ class ClientConfig:
         },
     ]
 
+
+# 客户端配置
+class ClientConfig:
+    addr = '127.0.0.1'          # Server 地址
+    port = '6016'               # Server 端口
+
+    # 快捷键配置列表（macOS 默认 Fn / F13 / X2；Windows 默认 CapsLock / F13 / X2）
+    shortcuts = _default_shortcuts()
+
     threshold    = 0.3          # 快捷键触发阈值（秒）
 
-    paste        = False        # 是否以写入剪切板然后模拟 Ctrl-V 粘贴的方式输出结果
+    paste        = _IS_MACOS    # macOS 默认通过剪贴板粘贴上屏，Windows 默认模拟打字
     restore_clip = True         # 模拟粘贴后是否恢复剪贴板
     paste_apps   = ['WeiXin.exe', 'Telegram.exe']  # 匹配时强制粘贴
+
+    # macOS 专属选项（Windows 忽略）
+    macos_open_stream_on_demand = True   # 空闲时关闭麦克风流，仅按住快捷键时打开，避免常亮橙色指示灯及蓝牙降质
+    macos_mic_device = 'default'         # 'default' 跟随系统默认输入，'builtin' 优先内建麦克风，或填设备名称片段
+    macos_paste_restore_delay = 0.15     # macOS 粘贴后恢复原剪贴板的等待秒数
 
     enter_apps   = [('happ.exe', 0.5), ('hexin.exe', 0.5)]  # (应用名, 延迟秒数) 输出完成后自动回车，如同花顺，输入股票名后，需要回车才能切换
 

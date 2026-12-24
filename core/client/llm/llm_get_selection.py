@@ -9,8 +9,7 @@ LLM 获取选中文字功能
 5. 判断内容是否变化，返回选中的文字
 """
 import time
-import pyclip
-import keyboard
+from core.client.clipboard.clipboard import post_copy_shortcut, safe_copy
 from . import logger
 from .llm_clipboard import safe_paste
 
@@ -41,8 +40,8 @@ def get_selected_text(role_config, state) -> str:
         # 保存当前剪贴板内容
         original_clipboard = safe_paste()
 
-        # 模拟 Ctrl+C 复制选中的文字
-        keyboard.press_and_release('ctrl+c')
+        # 模拟复制快捷键（Windows/Linux: Ctrl+C，macOS: Cmd+C）
+        post_copy_shortcut()
 
         # 等待复制操作完成
         time.sleep(0.1)
@@ -51,7 +50,7 @@ def get_selected_text(role_config, state) -> str:
         selected_text = safe_paste()
 
         # 还原原来的剪贴板内容
-        pyclip.copy(original_clipboard)
+        safe_copy(original_clipboard)
 
         # 如果内容没有变化，说明没有选中文字，返回空字符串
         if selected_text == original_clipboard or selected_text == state.last_output_text:

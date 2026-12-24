@@ -71,13 +71,23 @@ class Shortcut:
             'caps lock': 'caps_lock',
             ' ': 'space',
             'control': 'ctrl',
+            'globe': 'fn',
+            'function': 'fn',
+            'right_cmd': 'cmd_r',
+            'right_command': 'cmd_r',
+            'command_r': 'cmd_r',
+            'right_option': 'alt_r',
+            'option_r': 'alt_r',
+            'right_alt': 'alt_r',
+            'right_shift': 'shift_r',
+            'right_ctrl': 'ctrl_r',
         }
 
-        for old, new in aliases.items():
-            key = key.replace(old, new)
+        if key in aliases:
+            return aliases[key]
 
-        # 移除左右修饰符标记（pynput 会自动处理）
-        # 保留 'left ctrl' 这样的形式
+        for old, new in (('capslock', 'caps_lock'), ('caps lock', 'caps_lock'), (' ', 'space'), ('control', 'ctrl')):
+            key = key.replace(old, new)
 
         return key
 

@@ -69,58 +69,22 @@ def _get_windows_window_info() -> dict:
 
 
 def _get_macos_window_info() -> dict:
-    """macOS 平台窗口检测"""
+    """macOS 平台窗口检测（直接读取 NSWorkspace，避免每次输出拉起 osascript 子进程）。"""
     try:
-        import subprocess
-        from plistlib import loads
+        from AppKit import NSWorkspace
 
-        # 使用 AppleScript 获取前台窗口信息
-        script = '''
-        tell application "System Events"
-            set frontApp to name of first application process whose frontmost is true
-            if frontApp contains "Safari" then
-                tell application frontApp
-                    if (count of windows) > 0 then
-                        set windowTitle to name of front window
-                    else
-                        set windowTitle to ""
-                    end if
-                end tell
-            else if frontApp contains "Terminal" then
-                tell application frontApp
-                    if (count of windows) > 0 then
-                        set windowTitle to name of front window
-                    else
-                        set windowTitle to ""
-                    end if
-                end tell
-            else
-                set windowTitle to ""
-            end if
-        end tell
-        return frontApp & "||" & windowTitle
-        '''
-
-        result = subprocess.run(
-            ['osascript', '-e', script],
-            capture_output=True,
-            text=True
-        )
-
-        if result.returncode == 0:
-            parts = result.stdout.strip().split('||')
-            app_name = parts[0] if len(parts) > 0 else ""
-            title = parts[1] if len(parts) > 1 else ""
-
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is not None:
+            app_name = str(app.localizedName() or "")
+            bundle_id = str(app.bundleIdentifier() or "")
             return {
-                'title': title,
-                'class_name': '',
+                'title': '',
+                'class_name': bundle_id,
                 'process_name': app_name,
-                'app_name': app_name
+                'app_name': app_name,
             }
     except Exception:
         pass
-
     return {}
 
 

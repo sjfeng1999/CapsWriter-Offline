@@ -74,13 +74,26 @@ class ShortcutTask:
         """启动录音任务"""
         logger.info(f"[{self.shortcut.key}] 触发：开始录音")
 
+        # macOS 按需开流模式下，仅在真正开始录音时打开麦克风
+        stream_mgr = getattr(self.app, 'stream', None)
+        if stream_mgr is not None and not stream_mgr.should_start_immediately():
+            if not stream_mgr.start_recording_session():
+                logger.error(f"[{self.shortcut.key}] 无法打开麦克风音频流，取消本次录音")
+                return
+
         # 记录开始时间
         self.recording_start_time = time.time()
         self.is_recording = True
+        sample_rate = getattr(stream_mgr, 'sample_rate', 48000) if stream_mgr is not None else 48000
 
         # 将开始标志放入队列
         asyncio.run_coroutine_threadsafe(
-            self.state.queue_in.put({'type': 'begin', 'time': self.recording_start_time, 'data': None}),
+            self.state.queue_in.put({
+                'type': 'begin',
+                'time': self.recording_start_time,
+                'data': None,
+                'sample_rate': sample_rate,
+            }),
             self.app.loop
         )
 
@@ -98,15 +111,20 @@ class ShortcutTask:
         )
 
     def cancel(self) -> None:
-        """取消录音任务（时间过短）"""
+        """取消录音任务（时间过短或组合键打断）"""
         logger.debug(f"[{self.shortcut.key}] 取消录音任务（时间过短）")
 
         self.is_recording = False
         self.state.stop_recording()
         self._status.stop()
 
-        self.task.cancel()
-        self.task = None
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
+
+        stream_mgr = getattr(self.app, 'stream', None)
+        if stream_mgr is not None:
+            stream_mgr.stop_recording_session()
 
     def finish(self) -> None:
         """完成录音任务"""
@@ -124,6 +142,10 @@ class ShortcutTask:
             }),
             self.app.loop
         )
+
+        stream_mgr = getattr(self.app, 'stream', None)
+        if stream_mgr is not None:
+            stream_mgr.stop_recording_session()
 
         # 执行 restore（可恢复按键 + 非阻塞模式）
         # 阻塞模式下按键不会发送到系统，状态不会改变，不需要恢复

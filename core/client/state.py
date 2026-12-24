@@ -68,6 +68,7 @@ class ClientState:
     
     # 最近一次输出内容（如果是 LLM 润色，则是润色结果；否则是原始识别结果）
     last_output_text: Optional[str] = None
+    on_recording_change: Optional[Any] = None
     
 
     
@@ -114,6 +115,11 @@ class ClientState:
         """
         self.recording = True
         self.recording_start_time = start_time
+        if self.on_recording_change:
+            try:
+                self.on_recording_change(True)
+            except Exception:
+                pass
         logger.debug(f"录音状态已更新: recording=True, start_time={start_time:.2f}")
     
     def stop_recording(self) -> float:
@@ -129,6 +135,11 @@ class ClientState:
         
         self.recording = False
         self.recording_start_time = 0.0
+        if self.on_recording_change:
+            try:
+                self.on_recording_change(False)
+            except Exception:
+                pass
         logger.debug(f"录音状态已更新: recording=False, duration={duration:.2f}s")
         return duration
     

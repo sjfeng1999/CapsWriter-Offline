@@ -5,10 +5,14 @@
 负责异步模拟键盘和鼠标按键输入
 """
 
+import sys
 from pynput import keyboard, mouse
 from . import logger
-from core.client.shortcut.key_mapper import KeyMapper
-
+from core.client.shortcut.key_mapper import (
+    KeyMapper,
+    MACOS_NAME_TO_KEYCODE,
+    MACOS_SYNTHETIC_EVENT_TAG,
+)
 
 
 class ShortcutEmulator:
@@ -39,6 +43,9 @@ class ShortcutEmulator:
         Args:
             key_name: 按键名称（如 'caps_lock', 'f12'）
         """
+        if sys.platform == 'darwin' and self._emulate_macos_key(key_name):
+            return
+
         self._emulating_keys.add(key_name)
 
         key_obj = KeyMapper.name_to_key(key_name)
@@ -56,6 +63,9 @@ class ShortcutEmulator:
         Args:
             button_name: 鼠标按键名称（'x1' 或 'x2'）
         """
+        if sys.platform == 'darwin' and self._emulate_macos_mouse(button_name):
+            return
+
         self._emulating_keys.add(button_name)
 
         # pynput 鼠标按键对象映射
@@ -71,3 +81,45 @@ class ShortcutEmulator:
             logger.debug(f"[{button_name}] 补发鼠标按键成功")
         else:
             logger.warning(f"[{button_name}] 无法识别的鼠标按键，跳过补发")
+
+    @staticmethod
+    def _emulate_macos_key(key_name: str) -> bool:
+        keycode = MACOS_NAME_TO_KEYCODE.get(key_name)
+        if keycode is None:
+            return False
+        try:
+            import Quartz
+            source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+            for is_down in (True, False):
+                ev = Quartz.CGEventCreateKeyboardEvent(source, keycode, is_down)
+                Quartz.CGEventSetIntegerValueField(
+                    ev, Quartz.kCGEventSourceUserData, MACOS_SYNTHETIC_EVENT_TAG
+                )
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            logger.debug(f"[{key_name}] macOS Quartz 补发按键成功")
+            return True
+        except Exception as exc:
+            logger.debug(f"[{key_name}] macOS Quartz 补发按键失败，回退 pynput: {exc}")
+            return False
+
+    @staticmethod
+    def _emulate_macos_mouse(button_name: str) -> bool:
+        button_map = {'x1': 3, 'x2': 4}
+        button_num = button_map.get(button_name)
+        if button_num is None:
+            return False
+        try:
+            import Quartz
+            loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+            source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+            for ev_type in (Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp):
+                ev = Quartz.CGEventCreateMouseEvent(source, ev_type, loc, button_num)
+                Quartz.CGEventSetIntegerValueField(
+                    ev, Quartz.kCGEventSourceUserData, MACOS_SYNTHETIC_EVENT_TAG
+                )
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            logger.debug(f"[{button_name}] macOS Quartz 补发鼠标按键成功")
+            return True
+        except Exception as exc:
+            logger.debug(f"[{button_name}] macOS Quartz 补发鼠标按键失败，回退 pynput: {exc}")
+            return False
