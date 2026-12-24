@@ -43,7 +43,7 @@ class ClientConfig:
     save_audio = True           # 是否保存录音文件
     audio_name_len = 20         # 将录音识别结果的前多少个字存储到录音文件名中，建议不要超过200
     
-    context = ''                # 提示词上下文，用于辅助 Fun-ASR-Nano 模型识别（例如输入人名、地名、专业术语等）
+    context = ''                # Qwen3-ASR 和 Fun-ASR-Nano 可选提示，日常听写留空即可
     language = 'auto'           # 识别语言：'auto', 'chinese', 'english', 'japanese' 等（各引擎支持范围不同）
 
     trash_punc = '，。,.'       # 识别结果要消除的末尾标点
@@ -56,9 +56,9 @@ class ClientConfig:
     hot = True                 # 是否启用热词替换（统一 RAG 匹配）
     hot_thresh = 0.85           # RAG 替换热词阈值（高阈值，用于实际替换）
     hot_similar = 0.6           # RAG 相似热词阈值（低阈值，用于 LLM 上下文）
-    hot_rule = True             # 是否启用自定义规则替换（基于正则表达式）
+    hot_rule = False            # 启用前请先检查 hot-rule.txt 中的示例替换规则
 
-    llm_enabled = True          # 是否启用 LLM 润色功能，需要配置 LLM/ 目录下的角色文件
+    llm_enabled = False         # 默认只听写，启用前请先配置 LLM/ 目录下的角色
     llm_stop_key = 'esc'        # 中断 LLM 输出的快捷键
 
     enable_tray = True          # 客户端默认启用托盘图标功能

@@ -218,7 +218,8 @@ class ResultProcessor:
         text = TextOutput.strip_punc(text)
 
         # 3. 正则替换
-        text = self.hotword.get_rule_corrector().substitute(text)
+        if Config.hot_rule:
+            text = self.hotword.get_rule_corrector().substitute(text)
         hotword_elapsed = time.monotonic() - hotword_start
 
         # 保存最近一次识别结果
