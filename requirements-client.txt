@@ -5,11 +5,15 @@ colorama
 markdown
 
 # system, input, hardware
-keyboard
+keyboard; sys_platform == 'win32'
 pynput
 pyclip
 sounddevice
 watchdog
+pyobjc-framework-ApplicationServices; sys_platform == 'darwin'
+pyobjc-framework-Quartz; sys_platform == 'darwin'
+pyobjc-framework-Cocoa; sys_platform == 'darwin'
+pyobjc-framework-AVFoundation; sys_platform == 'darwin'
 
 # network and api 
 websockets

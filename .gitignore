@@ -187,9 +187,12 @@ file_*.txt
 
 release
 *.dll 
+*.dylib
 *.exe
 
 models/**/*.cfg
 # Windows runtime installed alongside the source checkout
 /internal/
+# macOS generated app bundle and runtime libraries
+/CapsWriter.app/
 *.partial

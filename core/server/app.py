@@ -98,6 +98,14 @@ class CapsWriterServer:
         if self.is_alive: return
         self.is_alive = True
 
+        # 端口自检前置到模型加载之前，避免重复实例先加载 7GB 权重再发现端口冲突
+        if not self.socket_manager.check_port():
+            self.is_alive = False
+            console.print(f"[yellow]端口 {Config.addr}:{Config.port} 已有服务在运行，退出重复实例。[/yellow]")
+            if sys.platform == 'win32' and sys.stdin and sys.stdin.isatty():
+                input('\n按回车键退出...')
+            return
+
         # 注册退出信号处理
         register_signal(self.stop)
 

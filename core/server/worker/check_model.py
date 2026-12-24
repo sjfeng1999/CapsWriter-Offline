@@ -69,7 +69,8 @@ def check_model() -> None:
     - 'qwen_asr'
 
         ''', style='bright_red')
-        input('按回车退出')
+        if sys.stdin and sys.stdin.isatty():
+            input('按回车退出')
         sys.exit(1)
 
     # 检查所有必需的文件
@@ -94,13 +95,15 @@ def check_model() -> None:
                 break
 
         if model_type == "qwen_asr":
-            error_msg += "可运行 download-models.cmd 安装模型，支持断点续传。\n"
+            cmd = "download-models.cmd" if sys.platform == "win32" else "./download-models.sh"
+            error_msg += f"可运行 {cmd} 安装模型，支持断点续传。\n"
             error_msg += f"[cyan]{ModelDownloadLinks.qwen_page}[/cyan]\n"
         else:
             error_msg += f"模型发布页面 [cyan]{ModelDownloadLinks.models_page}[/cyan]\n"
 
         logger.error(error_msg)
-        input('按回车退出')
+        if sys.stdin and sys.stdin.isatty():
+            input('按回车退出')
         sys.exit(1)
 
     # 所有必需文件检查通过

@@ -21,3 +21,7 @@ class SignalHandler:
             
 def register_signal(callback):
     signal.signal(signal.SIGINT, SignalHandler(callback))
+    if hasattr(signal, 'SIGTERM'):
+        def _on_sigterm(_signum, _frame):
+            callback()
+        signal.signal(signal.SIGTERM, _on_sigterm)

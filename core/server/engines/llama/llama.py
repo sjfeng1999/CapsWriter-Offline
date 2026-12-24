@@ -213,10 +213,15 @@ def bind_llama_lib():
     if llama is not None:
         return
 
-    # 获取库文件所在目录 (模块目录下的 bin)
-    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+    # 获取库文件所在目录 (模块目录下的 bin，支持环境变量覆盖)
+    lib_dir = os.path.abspath(
+        os.environ.get(
+            "CAPSWRITER_LLAMA_LIB_DIR",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin"),
+        )
+    )
 
-    # DLL 命名处理
+    # DLL / dylib / so 命名处理
     if sys.platform == "win32":
         GGML_DLL = "ggml.dll"
         GGML_BASE_DLL = "ggml-base.dll"
@@ -230,8 +235,9 @@ def bind_llama_lib():
         GGML_BASE_DLL = "libggml-base.so"
         LLAMA_DLL = "libllama.so"
 
-    ggml = ctypes.CDLL(os.path.join(lib_dir, GGML_DLL))
+    # macOS/Linux 上 libggml 依赖 libggml-base，先加载 base 避免解析异常
     ggml_base = ctypes.CDLL(os.path.join(lib_dir, GGML_BASE_DLL))
+    ggml = ctypes.CDLL(os.path.join(lib_dir, GGML_DLL))
     llama = ctypes.CDLL(os.path.join(lib_dir, LLAMA_DLL))
 
     # 设置日志回调
@@ -241,11 +247,18 @@ def bind_llama_lib():
     llama_log_set.restype = None
     configure_logging(logs=LOGS)
 
-    # 加载后端
-    ggml_backend_load_all = ggml.ggml_backend_load_all
-    ggml_backend_load_all.argtypes = []
-    ggml_backend_load_all.restype = None
-    ggml_backend_load_all()
+    # 加载后端：Windows 上 init() 已 chdir(lib_dir)，直接调 ggml_backend_load_all() 避免中文路径 UTF-8/ANSI 编码差异；
+    # POSIX 上显式指定 lib_dir，确保嵌入运行或任意 cwd 下都能找到 Metal/CPU 插件。
+    load_from_path = None if sys.platform == "win32" else getattr(ggml, "ggml_backend_load_all_from_path", None)
+    if load_from_path is not None:
+        load_from_path.argtypes = [ctypes.c_char_p]
+        load_from_path.restype = None
+        load_from_path(lib_dir.encode("utf-8"))
+    else:
+        ggml_backend_load_all = ggml.ggml_backend_load_all
+        ggml_backend_load_all.argtypes = []
+        ggml_backend_load_all.restype = None
+        ggml_backend_load_all()
 
     llama_backend_init = llama.llama_backend_init
     llama_backend_init.argtypes = []
@@ -417,22 +430,23 @@ def init():
     切换目录，初始化 llama.cpp lib
     """
     original_cwd = Path.cwd()
-    lib_dir = Path(__file__).parent / 'bin'
+    lib_dir = Path(os.environ.get("CAPSWRITER_LLAMA_LIB_DIR", Path(__file__).parent / 'bin'))
 
-    # 跳转到 dll 所在目录，并将其加到 Path
+    # 跳转到动态库所在目录，并将其加到 Path
     os.chdir(lib_dir)
-    os.environ['PATH'] = os.getcwd() + os.pathsep + os.environ['PATH']
-    if hasattr(os, 'add_dll_directory'):
-        os.add_dll_directory(os.getcwd())
-    logger.info(f"初始化 llama.cpp，跳转至：{Path.cwd()}")
+    try:
+        os.environ['PATH'] = os.getcwd() + os.pathsep + os.environ['PATH']
+        if hasattr(os, 'add_dll_directory'):
+            os.add_dll_directory(os.getcwd())
+        logger.info(f"初始化 llama.cpp，跳转至：{Path.cwd()}")
 
-    # 绑定 llama api
-    bind_llama_lib()
-    
-    # 跳回到原来目录
-    os.chdir(original_cwd)
-    logger.info(f"恢复至目录：{Path.cwd()}")
-    
+        # 绑定 llama api
+        bind_llama_lib()
+    finally:
+        # 无论初始化是否成功都恢复工作目录
+        os.chdir(original_cwd)
+        logger.info(f"恢复至目录：{Path.cwd()}")
+
     return True
 
 init()

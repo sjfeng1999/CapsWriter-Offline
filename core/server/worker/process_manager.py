@@ -48,8 +48,13 @@ class ProcessManager:
         state = self.app.state
         state.sockets_id = Manager().list()
         
-        # 获取标准输入文件描述符，用于 Windows 下的信号传递补丁
-        stdin_fn = sys.stdin.fileno()
+        # 仅在 Windows 下传递标准输入描述符；macOS/Linux spawn 不继承 fd 且后台启动时 stdin 可能无 tty
+        stdin_fn = None
+        if sys.platform == 'win32':
+            try:
+                stdin_fn = sys.stdin.fileno()
+            except Exception:
+                stdin_fn = None
         
         # 3. 创建并启动进程
         self._process = Process(

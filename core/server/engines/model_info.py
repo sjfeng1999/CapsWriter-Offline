@@ -17,7 +17,10 @@ class ModelInfo:
             self.name = match[1]
         elif match := re.search(r": file type\s*=\s*(.+)", message):
             self.quantization = match[1]
-        elif match := re.search(r": using device (\S+) \((.+)\) \([^)]*\) - ", message):
+        elif match := (
+            re.search(r": using device (\S+) \((.+)\) \([^)]*\) - ", message)
+            or re.search(r": using device (\S+) \((.+)\) - ", message)
+        ):
             self.devices[match[1]] = match[2]
         elif match := re.search(r"layer\s+(\d+) assigned to device ([^,\s]+)", message):
             self.layers[int(match[1])] = match[2]

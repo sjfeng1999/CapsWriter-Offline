@@ -9,10 +9,10 @@ dependencies = [
     "sherpa-onnx",
     "numpy",
     "gguf",
-    "onnxruntime-directml",
+    "onnxruntime-directml; sys_platform == 'win32'",
+    "onnxruntime; sys_platform != 'win32'",
     "sentencepiece",
     "soundfile",
-    "numba",
 
     # 网络与 API
     "websockets",
@@ -30,7 +30,7 @@ dependencies = [
     "tkhtmlview",
 
     # 输入与硬件
-    "keyboard",
+    "keyboard; sys_platform == 'win32'",
     "pynput",
     "pyclip",
     "sounddevice",
@@ -48,8 +48,12 @@ dependencies = [
     "nagisa",
     "soynlp",
 
-    # Windows
-    "pywin32",
+    # 平台专属依赖
+    "pywin32; sys_platform == 'win32'",
+    "pyobjc-framework-ApplicationServices; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+    "pyobjc-framework-AVFoundation; sys_platform == 'darwin'",
     "psutil",
 ]
 

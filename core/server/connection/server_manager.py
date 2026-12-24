@@ -8,6 +8,8 @@ WebSocket 管理器 (SocketManager)
 
 import asyncio
 import functools
+import socket
+import sys
 import websockets
 from config_server import ServerConfig as Config
 from .ws_recv import ws_recv
@@ -26,16 +28,19 @@ class SocketManager:
         self._is_running = False
         self._server = None  # websockets.serve 返回的 server 对象
 
-    def _check_port(self):
-        """检查端口可用性"""
-        import socket
+    def check_port(self) -> bool:
+        """检查端口可用性。POSIX 上设 SO_REUSEADDR 以与 websockets.serve 一致，避免 TIME_WAIT 误判冲突。"""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if sys.platform != 'win32':
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((Config.addr, int(Config.port)))
                 return True
-            except socket.error:
-                logger.error(f"端口冲突：{Config.addr}:{Config.port} 已被占用，请检查是否已有服务端正在运行。")
+            except OSError:
+                logger.error(f"端口冲突：{Config.addr}:{Config.port} 已被占用，跳过重复启动。")
                 return False
+
+    _check_port = check_port
 
     async def start(self):
         """
@@ -43,9 +48,10 @@ class SocketManager:
         """
         if self._is_running: return
         
-        # 0. 启动前自检环境
-        if not self._check_port():
-            input("\n按回车键退出...")
+        # 0. 兜底复查端口（应对前置自检与正式 bind 之间的竞态）
+        if not self.check_port():
+            if sys.platform == 'win32' and sys.stdin and sys.stdin.isatty():
+                input("\n按回车键退出...")
             return 
 
         self._is_running = True
