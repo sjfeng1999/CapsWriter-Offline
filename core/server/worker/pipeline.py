@@ -13,7 +13,7 @@ from core.server.state import WorkerState, console
 from core.server.schema import Task, Result
 from core.server.formatter import TextFormatter
 from config_server import ServerConfig as Config, ModelPaths, Qwen3ASRGGUFArgs
-from .disfluency import RepetitionCorrector
+from .disfluency import DictationCorrector
 from core.tools.token_sync import sync_tokens_from_text
 from core.server.engines.base import EngineCapabilities
 from .audio import process_audio_task
@@ -44,8 +44,14 @@ class TaskPipeline:
         self.state = state or WorkerState()
         self.corrector = None
         if Config.model_type.lower() == "qwen_asr":
-            if getattr(Config, "correct_repetitions", False):
-                self.corrector = RepetitionCorrector(ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu)
+            repetitions = getattr(Config, "correct_repetitions", False)
+            semantics = getattr(Config, "correct_semantics", repetitions)
+            if repetitions or semantics:
+                self.corrector = DictationCorrector(
+                    ModelPaths.correction_model, Qwen3ASRGGUFArgs.llm_use_gpu,
+                    semantics=semantics, repetitions=repetitions,
+                )
+                console.print(f"整句语义校正  {'开启' if semantics else '关闭'}")
                 self.corrector.prepare(getattr(Config, "preload_correction_model", "auto"))
             else:
                 console.print("口语校正    已关闭")
@@ -148,7 +154,7 @@ class TaskPipeline:
             # 任务结束清理与最终格式化
             raw_text = result.text
             if task.type == "mic" and self.corrector is not None:
-                result.text = self.corrector.correct(result.text)
+                result.text = self.corrector.correct(result.text, getattr(stream, "confirm_edit", None))
                 result.time_complete = time.time()
             result.text = self.formatter.format(result.text)
             result.text_accu = self.formatter.format(result.text_accu)

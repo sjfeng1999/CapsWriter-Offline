@@ -1,10 +1,11 @@
 # coding=utf-8
+from functools import partial
 from pathlib import Path
 import numpy as np
 from typing import Optional, List
 from .inference.asr import QwenASREngine as QwenInternalEngine
 from .inference.schema import ASREngineConfig
-from .hotwords import HotwordIndex, confirmed_text
+from .hotwords import HotwordIndex, confirmed_text, confirm_edit
 from . import logger
 from ..base import BaseASREngine, RecognitionStream, EngineCapabilities
 from ..language import get_language, ENGINE_QWEN_ASR
@@ -16,6 +17,7 @@ class QwenASRStream(RecognitionStream):
     def __init__(self, sample_rate=16000):
         super().__init__(sample_rate)
         self.audio_data = None
+        self.confirm_edit = None
 
     def accept_waveform(self, sample_rate, audio):
         self.sample_rate = sample_rate
@@ -84,24 +86,26 @@ class QwenASREngine(BaseASREngine):
         if threshold is None or not initial.text.strip() or initial.is_aborted:
             return
 
-        try:
-            candidates = self._hotwords.candidates(initial.text, threshold)
-            if not candidates:
-                return
-            words = list(dict.fromkeys(m.hotword for m in candidates))
-            hints = "、".join(words)
-            review = prompt(f"{context}\n{hints}" if context else hints)
-            if len(review) + len(initial.stable_tokens) + 1 > self.config.n_ctx:
-                return
-
-            # 复用音频特征，只复核一次。中止时已有可用的首轮结果。
+        def review(hints):
+            features = prompt(f"{context}\n{hints}" if context else hints)
+            if len(features) + len(initial.stable_tokens) + 1 > self.config.n_ctx:
+                return ""
             second = self.engine._decode(
-                review, prefix_text="", rollback_num=5, is_last_chunk=True,
+                features, prefix_text="", rollback_num=5, is_last_chunk=True,
                 temperature=0.0, streaming=False,
             )
-            if not second.is_aborted:
-                stream.result.text = confirmed_text(initial.text, second.text, candidates)
-            logger.debug("热词复核候选数 %d，采纳修改 %s", len(words), stream.result.text != initial.text)
+            return "" if second.is_aborted else second.text
+
+        try:
+            candidates = self._hotwords.candidates(initial.text, threshold)
+            if candidates:
+                words = list(dict.fromkeys(m.hotword for m in candidates))
+                stream.result.text = confirmed_text(initial.text, review("、".join(words)), candidates)
+                logger.debug("热词复核候选数 %d，采纳修改 %s", len(words), stream.result.text != initial.text)
+
+            stream.confirm_edit = partial(
+                confirm_edit, segment=stream.result.text, index=self._hotwords, review=review
+            )
         except Exception:
             logger.warning("热词复核失败，保留首次识别结果", exc_info=True)
 

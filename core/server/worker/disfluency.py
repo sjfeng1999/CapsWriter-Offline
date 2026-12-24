@@ -1,4 +1,4 @@
-"""仅在中文听写出现重复候选时，用本地 Qwen3 判断是否删除一次。"""
+"""本地 Qwen3 的中文听写校正和口语重复判断。"""
 import re
 import sys
 import time
@@ -6,12 +6,13 @@ from pathlib import Path
 
 from . import logger
 from ..state import console
+from .qwen_prompt import CachedPrompt, CONTEXT_SIZE
+from .semantic import SemanticReview
 
 _REPEAT = re.compile(r"(?P<unit>[\u3400-\u9fff]{1,4}?)(?:[，,]?[ \t]*)(?P=unit)")
-_PROTECTED = re.compile(r"`[^`]*`|“[^”]*”|「[^」]*」|\"[^\"]*\"")
+_PROTECTED = re.compile(r"`[^`]*`|“[^”]*”|「[^」]*」|‘[^’]*’|'[^']*'|\"[^\"]*\"")
 _SENSITIVE = frozenset("零〇一二三四五六七八九十百千万亿两幺不没无别勿")
 _KEEP = frozenset("对 是 好 很 真 太 更 非常 特别 真的 谢谢 哈 呵 讨论 研究 考虑 尝试 商量".split())
-_CONTEXT_SIZE = 2048
 _MIN_LOGIT_GAP = 2.0
 _AUTO_FREE_GIB = 8
 
@@ -65,32 +66,14 @@ def _candidates(text):
         yield m.start(), m.end() - len(unit)
 
 
-class _QwenJudge:
-    """比较两种写法在首个不同 token 处的分数，不把生成文本交给客户端。"""
+class _QwenJudge(CachedPrompt):
+    """比较两种写法在首个不同 token 处的分数。"""
 
     def __init__(self, path, use_gpu):
         from ..engines.llama import llama
-        self.model = llama.LlamaModel(path, use_gpu=use_gpu)
-        self.context = llama.LlamaContext(self.model, n_ctx=_CONTEXT_SIZE, n_batch=_CONTEXT_SIZE)
-        history = f"<|im_start|>system\n{_INSTRUCTION}<|im_end|>\n"
-        for source, target in _EXAMPLES:
-            history += f"<|im_start|>user\n{source}<|im_end|>\n<|im_start|>assistant\n{target}<|im_end|>\n"
-        self.prefix = self.model.tokenize(history + "<|im_start|>user\n")
-        self.suffix = self.model.tokenize("<|im_end|>\n<|im_start|>assistant\n")
-        self.prefix_cached = self._decode(self.prefix)
-        if not self.prefix_cached:
-            self.context.clear_kv_cache()
-
-    def _decode(self, tokens) -> bool:
-        from ..engines.llama import llama
-        # llama_batch_get_one 借用输入内存，直到 decode 返回前需保留数组。
-        buf = (llama.llama_token * len(tokens))(*tokens)
-        return self.context.decode(llama.llama_batch_get_one(buf, len(tokens))) == 0
+        super().__init__(llama.LlamaModel(path, use_gpu=use_gpu), _INSTRUCTION, _EXAMPLES)
 
     def prefer_shorter(self, text, shorter):
-        from ..engines.llama import llama
-        import numpy as np
-
         original = self.model.tokenize(text, parse_special=False)
         edited = self.model.tokenize(shorter, parse_special=False)
         eos = self.model.eos_token
@@ -100,25 +83,25 @@ class _QwenJudge:
         else:
             return False
         tokens = original + self.suffix + original[:i]
-        if len(self.prefix) + len(tokens) > _CONTEXT_SIZE:
+        if len(self.prefix) + len(tokens) > CONTEXT_SIZE:
             return False
         if not self._decode(tokens if self.prefix_cached else self.prefix + tokens):
-            self.context.clear_kv_cache()
-            self.prefix_cached = False
             return False
+        self.prefix_cached = True
         try:
-            logits = np.ctypeslib.as_array(
-                self.context.get_logits_ith(-1), shape=(llama.llama_vocab_n_tokens(self.model.vocab),)
-            )
+            logits = self._logits()
             return int(logits.argmax()) == drop and logits[drop] - logits[keep] >= _MIN_LOGIT_GAP
         finally:
-            self.prefix_cached = self.context.keep_prefix(len(self.prefix))
+            self._restore()
 
 
-class RepetitionCorrector:
-    """仅对最终听写结果中的候选做删除，模型不可用时保留原文。"""
+class DictationCorrector:
+    """一次加载校正权重，在最终麦克风结果上分别复核语义和口语重复。"""
 
-    def __init__(self, path: Path, use_gpu: bool):
+    def __init__(self, path: Path, use_gpu: bool, *, semantics=False, repetitions=True):
+        self.semantics = semantics
+        self.repetitions = repetitions
+        self._semantic = None
         self.path = path
         self.use_gpu = use_gpu
         self._judge = None
@@ -138,7 +121,7 @@ class RepetitionCorrector:
         if preload == "auto":
             preload = _auto_preload()
         if preload is not True:
-            console.print("口语校正    待命，检测到疑似重复时加载")
+            console.print("口语校正    待命，首次需要校正时加载")
             return
 
         console.print("口语校正    正在加载并预热模型…")
@@ -149,12 +132,49 @@ class RepetitionCorrector:
             self._unavailable = True
             logger.warning("口语校正模型加载失败，继续听写", exc_info=True)
             return
+        if self.semantics:
+            try:
+                self._semantic = SemanticReview(self._judge.model)
+            except Exception:
+                self.semantics = False
+                logger.warning("整句语义校正加载失败，继续听写", exc_info=True)
         status = f"口语校正    {self._judge.model.info} · {time.monotonic() - start:.2f} 秒"
         console.print(status, markup=False)
         logger.info(status)
 
-    def correct(self, text: str) -> str:
+    def _review(self, text, confirm):
+        result = text
+        protected = [m.span() for m in _PROTECTED.finditer(text)]
+        edits = self._semantic.suggest(text, allow_terms=confirm is not None)
+        for start, end, word in edits:
+            if any(start < b and end > a for a, b in protected):
+                continue
+            source = text[start:end]
+            if word.isascii() and (confirm is None or _SENSITIVE.intersection(source)):
+                continue
+            if not word.isascii() and any(a != b and _SENSITIVE.intersection(a + b) for a, b in zip(source, word)):
+                continue
+            if confirm is not None and not confirm(text, start, end, word):
+                continue
+            result = result[:start] + word + result[end:]
+        return result
+
+    def correct(self, text: str, confirm=None) -> str:
         if self._unavailable:
+            return text
+        if self.semantics and len(text) >= 4 and re.search(r"[\u3400-\u9fff]", text):
+            if not self.loaded:
+                self.prepare(True)
+            if self._semantic is not None:
+                start_time = time.monotonic()
+                try:
+                    reviewed = self._review(text, confirm)
+                    logger.info("整句语义校正完成，采纳修改 %s，耗时 %.0f ms", reviewed != text,
+                                (time.monotonic() - start_time) * 1000)
+                    text = reviewed
+                except Exception:
+                    logger.warning("整句语义校正失败，保留原文", exc_info=True)
+        if not self.repetitions or self._unavailable:
             return text
         spans = list(_candidates(text))
         if not spans or len(spans) > 4:
@@ -175,5 +195,6 @@ class RepetitionCorrector:
         except Exception:
             self._unavailable = True
             self._judge = None
+            self._semantic = None
             logger.warning("口语校正不可用，本次运行保留原始听写结果", exc_info=True)
             return text

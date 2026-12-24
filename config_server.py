@@ -15,6 +15,7 @@ class ServerConfig:
 
     # 语音模型选择：'qwen_asr', 'fun_asr_nano', 'sensevoice', 'paraformer'
     model_type = 'qwen_asr'
+    correct_semantics = True  # 最终麦克风听写的整句同音纠错及智能热词复核
     correct_repetitions = True  # 麦克风口语重复校正，缺少本地权重时自动跳过
     preload_correction_model = 'auto'  # 8840U 内存充足时预加载。True 总是预加载，False 按需加载
 

@@ -7,12 +7,12 @@ from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
 
 from core.server.worker import disfluency
-from core.server.worker.disfluency import RepetitionCorrector, _candidates
+from core.server.worker.disfluency import DictationCorrector, _candidates
 
 
 class DisfluencyTest(TestCase):
     def setUp(self):
-        self.corrector = RepetitionCorrector(Path("missing-model.gguf"), False)
+        self.corrector = DictationCorrector(Path("missing-model.gguf"), False)
 
     def test_no_model_for_protected_content(self):
         text = '不不不，非常非常重要，版本 1.1.1，逐一一列出，“我我”和 `x++`。'

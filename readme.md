@@ -2,7 +2,7 @@
 
 **[下载 Windows 程序](https://github.com/sjfeng1999/CapsWriter-Offline/releases/latest) · [下载模型](https://github.com/sjfeng1999/CapsWriter-Offline/releases/tag/models-q8-v1) · [安装、加速下载与配置](docs/Windows.md)**
 
-中文听写版默认使用 Qwen3-ASR，支持基于录音复核热词和本地 Qwen3-4B 口语校正。克隆本仓库后运行 `setup-windows.cmd` 即可安装 Windows x64 运行环境和模型。已有增强版可复用模型目录。
+中文听写版默认使用 Qwen3-ASR，支持基于录音复核热词和本地 Qwen3-4B [整句语义校正和卡壳处理](docs/Windows.md#整句语义校正)。克隆本仓库后运行 `setup-windows.cmd` 即可安装 Windows x64 运行环境和模型。已有增强版可复用模型目录。
 
 ![demo](assets/demo.png)
 

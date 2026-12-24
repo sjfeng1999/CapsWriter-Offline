@@ -20,6 +20,7 @@ class HotwordIndex:
             info = self.path.stat()
         except FileNotFoundError:
             self._version = None
+            self._corrector = None
             return []
         version = info.st_mtime_ns, info.st_size, threshold
         if self._version != version:
@@ -28,6 +29,37 @@ class HotwordIndex:
             self._corrector = corrector
             self._version = version
         return self._corrector.candidates(text)
+
+    def allows(self, text: str, match: MatchResult) -> bool:
+        index = self._corrector
+        if index is None:
+            return True
+        if text[match.start:match.end] in index.hotwords:
+            return False
+        if not index.blacklists.get(match.hotword):
+            return True
+        return not index._is_blacklisted(text, match, index._tokenize_semantic_words(text), 5)
+
+
+def confirm_edit(text, start, end, word, segment, index, review):
+    """中文同音词遵守词表排除项。跨语言候选还须与本段录音复核结果一致。"""
+    match = MatchResult(start, end, 1.0, word)
+    if not index.allows(text, match):
+        return False
+    if not word.isascii():
+        return True
+    # 长听写按片段解码，末段音频不能用于核实前一段的词。
+    segment = " ".join(segment.replace("@@", "").split())
+    if not segment.endswith(text[start:]):
+        return False
+    relative = len(segment) - len(text) + start
+    candidate = match._replace(start=relative, end=relative + end - start)
+    hint = word
+    if not text[start:end].isascii():
+        before = re.search(r"[\u3400-\u9fff]$", segment[:relative].rstrip())
+        after = re.match(r"[\u3400-\u9fff]{1,2}", text[end:].lstrip())
+        hint = (before.group() if before else "") + word + (after.group() if after else "")
+    return confirmed_text(segment, review(hint), [candidate]) != segment
 
 
 def confirmed_text(original: str, reviewed: str, candidates: list[MatchResult]) -> str:
