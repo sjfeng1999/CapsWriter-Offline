@@ -1,4 +1,5 @@
-# 指定所有 .bat 文件在提交时将 LF 转换为 CRLF
+# 指定所有 Windows 脚本在提交时将 LF 转换为 CRLF
 *.bat text eol=crlf
 * text=auto eol=lf
 *.cmd text eol=crlf
+*.ps1 text eol=crlf

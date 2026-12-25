@@ -13,7 +13,7 @@ PREFIX = "CapsWriter-Offline/"
 RUNTIME = ("internal/", "core/server/engines/llama/bin/")
 ENTRY = {"start_client.exe", "start_server.exe"}
 FILES = {"LICENSE", "readme.md", "config_client.py", "config_server.py", "download-models.cmd",
-         "setup-windows.cmd", "hot.txt", "hot-rule.txt", "hot-server.txt"}
+         "setup-windows.cmd", "start-windows.ps1", "hot.txt", "hot-rule.txt", "hot-server.txt"}
 
 
 def add(output, name, data):
@@ -35,7 +35,7 @@ def prepare(base, output):
             if name in FILES or (name.startswith(("core/", "assets/", "LLM/", "docs/", "models/"))
                                  and not name.endswith((".ipynb", ".bak")) and not name.startswith(RUNTIME)):
                 data = (ROOT / name).read_bytes()
-                if name.endswith(".cmd"):
+                if name.endswith((".cmd", ".ps1")):
                     data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
                 add(out, name, data)
     with zipfile.ZipFile(output) as z:
