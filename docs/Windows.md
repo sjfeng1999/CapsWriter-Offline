@@ -4,8 +4,9 @@
 
 ## 第一次安装
 
-- **下载程序**　从 [Windows 发布页](https://github.com/sjfeng1999/CapsWriter-Offline/releases/latest) 选择 `CapsWriter-ZH-Win64.zip`。解压到可写的新目录，双击 `download-models.cmd`。
-- **从 Git 安装**　克隆 [sjfeng1999/CapsWriter-Offline](https://github.com/sjfeng1999/CapsWriter-Offline) 后，在仓库根目录双击 `setup-windows.cmd`。它会校验官方 20260914 运行包，只提取两个启动程序、内部依赖和 llama.cpp 库，随后安装模型。需要 Windows 自带的 curl、tar 和 PowerShell。
+- **一键启动（推荐，PowerShell）**　克隆仓库或解压 `CapsWriter-ZH-Win64.zip` 后，在 PowerShell 中直接运行 `.\start-windows.ps1`（若被默认执行策略拦截，运行 `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1`）。脚本会自动检查并补齐运行环境与模型权重，随后启动服务端、等待端口就绪并自动拉起客户端；同时支持 `.\start-windows.ps1 status`、`stop`、`restart`、`setup` 与 `-Source github` 等参数。
+- **下载程序**　从 [Windows 发布页](https://github.com/sjfeng1999/CapsWriter-Offline/releases/latest) 选择 `CapsWriter-ZH-Win64.zip`。解压到可写的新目录后可直接运行 `.\start-windows.ps1`，或双击 `download-models.cmd` 后分别启动 `start_server.exe` 和 `start_client.exe`。
+- **从 Git 安装（批处理）**　也可在仓库根目录双击 `setup-windows.cmd`。它会校验官方 20260914 运行包，只提取两个启动程序、内部依赖和 llama.cpp 库，随后安装模型。需要 Windows 自带的 curl、tar 和 PowerShell。
 - **从 zh-v2.6.3 至 zh-v2.6.5 升级**　退出客户端和服务端，将 [CapsWriter-Update.zip](https://github.com/sjfeng1999/CapsWriter-Offline/releases/download/zh-v2.6.6/CapsWriter-Update.zip) 解压到 `start_server.exe` 所在目录，覆盖 `core` 下的 Python 文件，先后重启服务端、客户端。仅部署独立服务端可用 `CapsWriter-Server.zip`。这两个包都不会改动模型、配置或热词。自行改过源码时请先备份。
 - **已有增强版**　退出旧客户端和服务端，将旧的 `models` 目录复制到新程序目录。若原本可以正常听写，只需运行 `download-models.cmd correction`。旧版 Q5_K 和新版 Q8_0 的解码器同名，安装器保留原文件。若要切换到 Q8_0，请先备份并移走旧的 `qwen3_asr_llm.gguf`，再运行 `download-models.cmd asr`。
 

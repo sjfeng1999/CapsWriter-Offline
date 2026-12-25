@@ -9,15 +9,15 @@
 - Xcode Command Line Tools（提供 `clang` 与 `codesign`：`xcode-select --install`）
 - 可选：`ffmpeg`（仅音视频文件转录或保存 mp3 录音时需要：`brew install ffmpeg`）
 
-## 第一次安装
+## 第一次安装与一键启动
 
-在仓库根目录执行：
+在仓库根目录直接运行一条命令即可完成「检查/安装环境 → 下载模型 → 启动服务端与 `CapsWriter.app`」：
 
 ```bash
-bash setup-macos.sh
+bash start-macos.sh
 ```
 
-脚本会自动完成以下工作：
+如仅需初始化环境与模型而不立即启动，可运行 `bash setup-macos.sh`（或 `bash start-macos.sh setup`）。脚本会自动完成以下工作：
 
 1. 使用 `uv sync` 创建 `.venv`（Python 3.14）并安装 macOS 依赖（`onnxruntime`、PyObjC Quartz/Cocoa/AVFoundation 等）。
 2. 下载 `llama.cpp b10621` 的 `macos-arm64`（含 Metal）运行库，核对官方 SHA-256 后提取动态库到 `core/server/engines/llama/bin/`，去除隔离属性、执行 ad-hoc 签名并完成 ctypes ABI 与 Metal 自检。
