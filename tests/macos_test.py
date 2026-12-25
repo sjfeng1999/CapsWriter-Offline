@@ -158,6 +158,34 @@ class MacOSClipboardTest(unittest.IsolatedAsyncioTestCase):
             await clipboard.paste_text("新识别文本")
         board.clearContents.assert_not_called()
 
+    def test_snapshot_macos_skips_none_marker_uti_and_keeps_real_data(self):
+        from core.client.clipboard import clipboard
+
+        class _FakeItem:
+            def __init__(self):
+                self.saved = {}
+
+            def setData_forType_(self, data, kind):
+                self.saved[kind] = data
+                return True
+
+        fake_source = Mock()
+        fake_source.types.return_value = ["org.nspasteboard.TransientType", "public.utf8-plain-text"]
+        fake_source.dataForType_.side_effect = lambda kind: None if "Transient" in kind else b"hello"
+        fake_board = Mock()
+        fake_board.changeCount.return_value = 7
+        fake_board.pasteboardItems.return_value = [fake_source]
+        fake_item_cls = Mock()
+        fake_item_cls.alloc.return_value.init.side_effect = _FakeItem
+        fake_pb_cls = Mock()
+        fake_pb_cls.generalPasteboard.return_value = fake_board
+        appkit = SimpleNamespace(NSPasteboard=fake_pb_cls, NSPasteboardItem=fake_item_cls)
+        with patch.dict(sys.modules, {"AppKit": appkit}):
+            board, items = clipboard._snapshot_macos()
+        self.assertIs(board, fake_board)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].saved, {"public.utf8-plain-text": b"hello"})
+
     def test_windows_safe_copy_passes_str_to_pyclip(self):
         from core.client.clipboard import clipboard
 
@@ -290,6 +318,8 @@ class MacOSSafetyTest(unittest.TestCase):
         future.cancel.assert_called_once()
         app.stream.stop_recording_session.assert_called_once()
         self.assertEqual(listener._state_machine.on_flags_changed(0x3F, 0), [])
+        # 清空伪造的 _tap，避免 macOS 实机单测调用真实 Quartz.CGEventTapEnable(object(), False) 触发 SIGTRAP
+        listener._tap = None
         listener.stop()
 
     @unittest.skipIf(sys.platform == "win32", "macOS 使用 POSIX 文件锁")

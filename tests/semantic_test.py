@@ -86,8 +86,10 @@ class SemanticTest(TestCase):
             apply_guards("“我我想看看”和 `x++` 不要改动。", "“我想看看”和 `x++`"),
             "“我我想看看”和 `x++` 不要改动。",
         )
-        # 正常短口吃重复删除与纯数字改写均放行
+        # 正常短口吃重复删除（含三连卡壳）与纯数字改写均放行，保护否定词/叠词
         self.assertEqual(apply_guards("我我想看看。", "我想看看。"), "我想看看。")
+        self.assertEqual(apply_guards("我我我想看看。", "我想看看。"), "我想看看。")
+        self.assertEqual(apply_guards("不不不行，哈哈哈。", "不行，哈。"), "不不不行，哈哈哈。")
         self.assertEqual(apply_guards("百分之三十五", "35%"), "35%")
         self.assertEqual(apply_guards("帮我写拍森", "帮我写Python"), "帮我写拍森")
 
@@ -170,6 +172,12 @@ class SemanticTest(TestCase):
         self.assertEqual(apply_guards(source, bad), "一亿零三万零五元，负零点零一，编号零零三，35%，2点15分。")
         good = "100030005元，-0.01，编号003，35%，2点15分。"
         self.assertEqual(apply_guards(source, good), good)
+        # 混合大数单位、零下负温、分数、无“分”时刻、逐位小数保护与带符号英文技术词（经音频确认）
+        extra = "二十万元，零下五度，三分之二，上午十点二十，圆周率三点一四，用西夏普开发。"
+        extra_good = "20万元，-5度，2/3，上午10:20，圆周率3.14，用C#开发。"
+        self.assertEqual(apply_guards(extra, extra_good, confirm=lambda *_: True), extra_good)
+        extra_bad = "2万元，5度，3/2，上午10:25，圆周率3:14，用C#开发。"
+        self.assertEqual(apply_guards(extra, extra_bad, confirm=lambda *_: False), extra)
 
     def test_switches_and_intentional_repetitions(self):
         text = "我我先想想，这个配制文件非常非常重要，测了三次。"

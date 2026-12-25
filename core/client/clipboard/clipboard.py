@@ -165,18 +165,28 @@ def _snapshot_macos():
     from AppKit import NSPasteboard, NSPasteboardItem
 
     board = NSPasteboard.generalPasteboard()
-    version = board.changeCount()
-    items = []
-    for source in board.pasteboardItems() or ():
-        item = NSPasteboardItem.alloc().init()
-        for kind in source.types():
-            data = source.dataForType_(kind)
-            if data is None or not item.setData_forType_(data, kind):
-                raise RuntimeError(f"无法保存剪贴板类型 {kind}")
-        items.append(item)
-    if board.changeCount() != version:
-        raise RuntimeError("剪贴板已变化")
-    return board, items
+    for _ in range(2):
+        version = board.changeCount()
+        items = []
+        for source in board.pasteboardItems() or ():
+            types = list(source.types() or ())
+            if not types:
+                continue
+            item = NSPasteboardItem.alloc().init()
+            saved = 0
+            for kind in types:
+                data = source.dataForType_(kind)
+                if data is None:
+                    # Finder/Electron/富文本常附带标记型或延迟型 UTI，跳过后仍可完整恢复实际数据
+                    continue
+                if item.setData_forType_(data, kind):
+                    saved += 1
+            if saved == 0:
+                raise RuntimeError(f"无法保存剪贴板类型 {types[0]}")
+            items.append(item)
+        if board.changeCount() == version:
+            return board, items
+    raise RuntimeError("剪贴板已变化")
 
 
 async def paste_text(text: str, restore_clipboard: bool = True) -> bool:
